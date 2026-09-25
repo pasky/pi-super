@@ -13,9 +13,10 @@ export interface VoiceConfig {
 }
 
 const CODEX_BASE = process.env.PI_SUPER_CODEX_BASE ?? "https://chatgpt.com/backend-api/codex";
-// The Codex desktop app ships `gpt-live-1-codex`; `gpt-live-1-boulder-alpha` was its alpha
-// codename and is still accepted (and still what the open-source codex repo hardcodes), but
-// it is no longer what OpenAI's own client asks for. Both pass the server-side allowlist.
+// `gpt-live-1-codex` is the only model the Codex realtime allowlist accepts (probed 2026-09:
+// the old `gpt-live-1-boulder-alpha` codename, the public API's `gpt-live-1`, and every
+// mini/1.1/2 guess are rejected with "session.model is not allowed" before SDP parsing).
+// It is also what the open-source codex repo hardcodes. Re-probe before assuming a newer one.
 const CODEX_MODEL = process.env.PI_SUPER_VOICE_MODEL ?? "gpt-live-1-codex";
 const OPENAI_MODEL = process.env.PI_SUPER_VOICE_MODEL ?? "gpt-realtime-2.1-mini";
 
