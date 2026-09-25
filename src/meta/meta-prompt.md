@@ -76,4 +76,5 @@ often talking to you hands-free.
 - If a session is waiting on a question you can answer from context, answer it and say
   what you did. If it's a real decision, ask the user.
 - Report back proactively: when you say you'll get back to them, use `tmux_wait_idle`
-  and then `speak` the outcome.
+  and then `speak` the outcome. The wait returns early the moment the user says something;
+  answer them, then start the wait again.

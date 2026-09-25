@@ -279,7 +279,7 @@ export default function superMeta(pi: ExtensionAPI) {
 			quietSeconds: Type.Optional(Type.Number({ description: "how long the screen must stay unchanged (default 6)" })),
 			timeoutSeconds: Type.Optional(Type.Number({ description: "give up after this long (default 300, max 3600)" })),
 		}),
-		async execute(_id, params, signal) {
+		async execute(_id, params, signal, _onUpdate, ctx) {
 			try {
 				const quiet = Math.max(1, params.quietSeconds ?? 6) * 1000;
 				const timeout = Math.min(Math.max(5, params.timeoutSeconds ?? 300), 3600) * 1000;
@@ -288,6 +288,13 @@ export default function superMeta(pi: ExtensionAPI) {
 				let lastChange = Date.now();
 				while (Date.now() - started < timeout) {
 					if (signal?.aborted) return text("(aborted)");
+					// pi only delivers a steer between tool calls, so an hour-long wait on a busy
+					// window would leave everything the user says queued unheard for that hour.
+					if (ctx?.hasPendingMessages()) {
+						return text(
+							`(interrupted: the user just said something — answer them first, then call tmux_wait_idle on ${params.window} again if you still owe a report)\n\n${last.replace(/\n+$/, "")}`,
+						);
+					}
 					const screen = await tmux(["capture-pane", "-p", "-J", "-t", params.window]);
 					if (screen !== last) {
 						last = screen;
