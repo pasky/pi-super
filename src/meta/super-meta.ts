@@ -19,12 +19,22 @@ import { Type } from "typebox";
 const SOCKET_ARGS = (process.env.PI_SUPER_TMUX_SOCKET ?? "").split(" ").filter(Boolean);
 const SELF_SESSION_PREFIX = "pisuper-";
 
+/**
+ * Hard ceiling on anything super runs in the foreground. pi delivers the user's words only
+ * between tool calls, so every second a tool runs is a second super is deaf — in voice, a
+ * silence the user cannot explain. Super routes work, it does not do it: anything longer
+ * belongs in a tmux window, where tmux_wait_idle yields the moment the user speaks.
+ */
+const MAX_TOOL_SECONDS = 10;
+const TIMEOUT_HINT = `super runs commands for at most ${MAX_TOOL_SECONDS}s so the user is never kept waiting. Narrow the command, or run it in a window (tmux_open) and tmux_wait_idle on it.`;
+
 function tmux(args: string[], stdin?: string): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const child = execFile(
 			"tmux",
 			[...SOCKET_ARGS, ...args],
-			{ maxBuffer: 32 * 1024 * 1024, encoding: "utf8" },
+			// a wedged tmux server must not wedge super with it
+			{ maxBuffer: 32 * 1024 * 1024, encoding: "utf8", timeout: MAX_TOOL_SECONDS * 1000 },
 			(err, stdout, stderr) => (err ? reject(new Error(String(stderr || err.message).trim())) : resolve(stdout)),
 		);
 		if (stdin !== undefined) child.stdin?.end(stdin);
@@ -91,6 +101,21 @@ async function waitForShellReady(target: string, timeoutMs = 5000): Promise<void
 }
 
 export default function superMeta(pi: ExtensionAPI) {
+	// Enforced, not just asked for: the prompt alone did not stop a 24s `find` over ~/WWW.
+	// (toolName is compared directly so this file needs no runtime import from pi.)
+	pi.on("tool_call", (event) => {
+		if (event.toolName !== "bash") return;
+		const input = event.input as { timeout?: number };
+		const asked = input.timeout;
+		if (typeof asked !== "number" || !(asked > 0) || asked > MAX_TOOL_SECONDS) input.timeout = MAX_TOOL_SECONDS;
+	});
+	pi.on("tool_result", (event) => {
+		if (event.toolName !== "bash" || !event.isError) return;
+		const timedOut = event.content.some((c) => c.type === "text" && /Command timed out after/.test(c.text));
+		if (!timedOut) return;
+		return { content: [...event.content, { type: "text" as const, text: `\n${TIMEOUT_HINT}` }] };
+	});
+
 	pi.registerTool({
 		name: "tmux_windows",
 		label: "tmux windows",

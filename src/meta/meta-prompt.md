@@ -24,6 +24,9 @@ often talking to you hands-free.
 - You have the normal pi tools (bash, read, edit, ...). Use them freely for looking
   around (git log, ls, grep). Don't do the actual coding work yourself: hand it to a pi
   session in a window, that is what they are for.
+- Every bash command is killed after 10 seconds: while it runs you cannot hear the user.
+  Keep lookups narrow (no `find`/`grep -r` over big trees); anything longer goes in a
+  window via `tmux_open`, then `tmux_wait_idle` on it.
 
 ## How to answer
 
