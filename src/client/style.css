@@ -5,6 +5,10 @@
 	--dim: #7c828d;
 	--accent: #7ee787;
 	--warn: #ffa657;
+	/* pi agent states, the colours ~/bin/tmux-switch uses on the desktop */
+	--working: #e3b341;
+	--done: #56d364;
+	--project: #56b6c2;
 	color-scheme: dark;
 }
 
@@ -90,6 +94,19 @@ button.icon {
 body.meta-view .tab.active {
 	border-color: #4f7fd0;
 	color: #7fa8e8;
+}
+
+.tab.agent-working::before,
+.tab.agent-done::before {
+	margin-right: 4px;
+}
+.tab.agent-working::before {
+	content: "●";
+	color: var(--working);
+}
+.tab.agent-done::before {
+	content: "✔";
+	color: var(--done);
 }
 
 .tab.activity::after {
@@ -473,23 +490,68 @@ footer {
 	text-overflow: ellipsis;
 }
 
-.wrow .name .title {
+.wrow .name .dim {
 	font-weight: 400;
 	color: var(--dim);
 }
 
-.wrow .name.active {
-	color: var(--accent);
+.wrow .name .gone {
+	font-weight: 400;
+	color: #f85149;
 }
 
-.wrow .path {
+.wrow .title {
 	color: var(--dim);
 	font-size: 12px;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
-	direction: rtl;
-	text-align: left;
+}
+
+/* project header in the window list, like the cyan group lines of tmux-switch */
+.wgroup {
+	display: flex;
+	gap: 10px;
+	align-items: baseline;
+	padding: 12px 4px 4px;
+	font-weight: 600;
+	border-bottom: 1px solid #23272f;
+}
+
+.wgroup .label {
+	color: var(--project);
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.wrow .badge {
+	flex: 0 0 auto;
+	font-size: 12px;
+	white-space: nowrap;
+	padding-right: 4px;
+}
+
+.agent-working {
+	color: var(--working);
+}
+
+.agent-done {
+	color: var(--done);
+	font-weight: 600;
+}
+
+.wrow .badge.agent-idle {
+	color: var(--dim);
+}
+
+.wrow .badge.bell {
+	color: #f85149;
+}
+
+.wrow .name.active {
+	color: var(--accent);
 }
 
 /* ------------------------------------------------------------- lock screen */

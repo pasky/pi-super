@@ -114,6 +114,20 @@ async function main() {
 	]) {
 		sh("tmux", ["-L", SOCKET, "new-window", "-d", "-t", "phone", "-n", name, cmd]);
 	}
+	// a second project group for the drawer, and the window options the pi
+	// tmux-agent-state extension publishes, so the list has every state to show
+	sh("tmux", ["-L", SOCKET, "new-window", "-d", "-t", "phone", "-n", "scratch", "-c", STATE_DIR, "bash"]);
+	const now = Math.floor(Date.now() / 1000);
+	for (const [win, st, ago] of [
+		["agent", "working", 95],
+		// never visited by the run: a visit turns "done" into "idle" if the user's
+		// ~/.tmux.conf carries the tmux-agent-seen hook (this tmux loads it too)
+		["build", "done", 720],
+		["scratch", "idle", 7200],
+	]) {
+		const t = `phone:${win}`;
+		sh("tmux", ["-L", SOCKET, "set-option", "-w", "-t", t, "@agent_state", st, ";", "set-option", "-w", "-t", t, "@agent_since", String(now - ago)]);
+	}
 	cleanups.push(() => sh("tmux", ["-L", SOCKET, "kill-server"]));
 
 	const server = spawn("node", ["dist/server/index.js", "-L", SOCKET, "-s", "phone", "--port", String(PORT)], {
@@ -525,9 +539,22 @@ async function main() {
 	await wait(800);
 	await c.shot("04-drawer");
 
-	// drag the last window to the top of the list by its grip, and let tmux renumber
+	const drawer = await c.evaluate(`(() => {
+    const list = document.getElementById("window-list");
+    return {
+      groups: [...list.querySelectorAll(".wgroup .label")].map((e) => e.textContent),
+      badges: [...list.querySelectorAll(".wrow .badge")].map((e) => e.className.replace("badge ", "")),
+      tabMarks: document.querySelectorAll("#tabs .tab.agent-working, #tabs .tab.agent-done").length,
+    };
+  })()`);
+	log("drawer groups:", JSON.stringify(drawer));
+
+	// drag the last window of window 0's project to the top of that group by its grip, and
+	// let tmux renumber (the drawer is grouped, so "top of the group" is what a user can do)
 	const gripBox = await c.evaluate(`(() => {
-    const rows = [...document.querySelectorAll("#window-list .wrow")];
+    const top = document.querySelector('#window-list .wrow[data-window="' + window.piSuper.state.windows[0].id + '"]');
+    const rows = [top];
+    for (let n = top.nextElementSibling; n && n.classList.contains("wrow"); n = n.nextElementSibling) rows.push(n);
     const last = rows[rows.length - 1];
     const g = last.querySelector(".grip").getBoundingClientRect();
     const first = rows[0].getBoundingClientRect();
@@ -703,6 +730,9 @@ async function main() {
 		["swipe walks windows and comes back", afterSwipe !== beforeSwipe && backSwipe === beforeSwipe],
 		["swipe up/down pages the terminal", pagedKeys === "PageDown,PageUp"],
 		["dragging a window to the top renumbers it to 0", reorder.order.startsWith("0:agent")],
+		["drawer groups windows by project", drawer.groups.length === 2],
+		["drawer shows agent states", ["agent-working", "agent-done", "agent-idle"].every((b) => drawer.badges.includes(b))],
+		["tabs mark working/done agents", drawer.tabMarks === 2],
 		["footer visible above the fold", metrics.footer.top + metrics.footer.h <= metrics.viewport.h + 1],
 		["tapping a window tab in the chat view leaves the chat for that window", tabFromChat.view !== "meta" && tabFromChat.active === tabFromChat.tab],
 		["terminal ribbon hidden in chat view", viewChecks.view !== "meta" || !viewChecks.ribbonVisible],

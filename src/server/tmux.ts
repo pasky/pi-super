@@ -1,11 +1,13 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
+import { type Project, projectOf } from "./projects.js";
 
 // tmux >= 3.4 escapes control characters (\037 etc.) in non-tty output, so a control
 // separator is unusable. Newline works instead: tmux sanitises control chars *inside*
 // field values too, so a value can never contain a raw newline and break the framing.
 const FS = "\n";
+const DELETED = " (deleted)";
 
 /** Everything appOwnsPageKeys() needs, in one display-message. */
 export const PANE_KEY_FORMAT =
@@ -67,7 +69,19 @@ export interface TmuxWindow {
 	paneCmd: string;
 	panePid: number;
 	paneCwd: string;
+	/** tmux appends " (deleted)" to a removed cwd (a finished side-agent worktree); stripped off paneCwd */
+	cwdGone: boolean;
 	paneTitle: string;
+	/**
+	 * pi agent activity, from the @agent_state/@agent_since window options that
+	 * ~/.pi/agent/extensions/tmux-agent-state.ts publishes: working | done (finished,
+	 * not yet looked at) | idle, or "" for a window without a pi in it.
+	 */
+	agentState: string;
+	/** unix seconds of the last agentState change, 0 if unknown */
+	agentSince: number;
+	/** filled in by withProjects(), for the grouped window list */
+	project?: Project;
 }
 
 export class TmuxError extends Error {}
@@ -160,9 +174,11 @@ export class Tmux {
 			"#{pane_pid}",
 			"#{pane_current_path}",
 			"#{pane_title}",
+			"#{@agent_state}",
+			"#{@agent_since}",
 		].join(FS);
 		const out = await this.run(["list-windows", "-t", `=${session}`, "-F", f]);
-		return Tmux.rows(out, 14).map((r) => ({
+		return Tmux.rows(out, 16).map((r) => ({
 			id: r[0]!,
 			index: Number(r[1]),
 			name: r[2]!,
@@ -175,9 +191,19 @@ export class Tmux {
 			paneId: r[9]!,
 			paneCmd: r[10]!,
 			panePid: Number(r[11]),
-			paneCwd: r[12]!,
+			paneCwd: r[12]!.endsWith(DELETED) ? r[12]!.slice(0, -DELETED.length) : r[12]!,
+			cwdGone: r[12]!.endsWith(DELETED),
 			paneTitle: r[13]!,
+			agentState: r[14]!,
+			agentSince: Number(r[15]) || 0,
 		}));
+	}
+
+	/** listWindows() with each window's project (git repo) attached, for the grouped drawer. */
+	async listWindowsWithProjects(session: string): Promise<TmuxWindow[]> {
+		const windows = await this.listWindows(session);
+		await Promise.all(windows.map(async (w) => (w.project = await projectOf(w.paneCwd))));
+		return windows;
 	}
 
 	/** Window that our session currently has selected, plus its geometry. */

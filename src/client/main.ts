@@ -22,7 +22,12 @@ interface WindowInfo {
 	paneCmd: string;
 	panePid: number;
 	paneCwd: string;
+	cwdGone?: boolean;
 	paneTitle: string;
+	/** working | done | idle | "" — see TmuxWindow.agentState on the server */
+	agentState?: string;
+	agentSince?: number;
+	project?: { root: string; label: string; worktree?: number };
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -579,6 +584,7 @@ function renderTabs(): void {
 		...state.windows.map((w) => {
 			const b = document.createElement("button");
 			b.className = `tab${w.active ? " active" : ""}${w.activity || w.bell ? " activity" : ""}`;
+			if (w.agentState === "working" || w.agentState === "done") b.classList.add(`agent-${w.agentState}`);
 			b.textContent = `${w.index}:${w.name}`;
 			b.onclick = () => selectWindow(w.id, { show: true });
 			return b;
@@ -597,6 +603,10 @@ const SHELL_TITLE = /^[^\s:@]+@[^\s:@]+:\s/;
 function paneTitle(w: WindowInfo): string {
 	const title = w.paneTitle?.trim() ?? "";
 	if (!title) return "";
+	// pi titles itself "π - <session summary> - <dir>"; the group header already names
+	// the dir. Greedy, so the split is at the *last* " - " (summaries contain dashes too).
+	const pi = /^\u03c0 - (.*) - .*$/.exec(title);
+	if (pi) return pi[1]!;
 	if (w.paneCwd && SHELL_TITLE.test(title) && title.endsWith(w.paneCwd)) return "";
 	return title;
 }
@@ -620,7 +630,9 @@ function startRowDrag(ev: PointerEvent, row: HTMLElement, id: string): void {
 		row.style.transform = `translateY(${e.clientY - origin}px)`;
 		const mid = row.getBoundingClientRect().top + row.offsetHeight / 2;
 		for (const other of [...list.children] as HTMLElement[]) {
-			if (other === row) continue;
+			// a group header is no slot: swapping with it would land the row at the bottom of
+			// the group above while the finger is still at the top of its own
+			if (other === row || !other.dataset.window) continue;
 			const box = other.getBoundingClientRect();
 			if (mid < box.top || mid > box.bottom) continue;
 			const before = row.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING;
@@ -643,6 +655,8 @@ function startRowDrag(ev: PointerEvent, row: HTMLElement, id: string): void {
 		const prev = row.previousElementSibling as HTMLElement | null;
 		const next = row.nextElementSibling as HTMLElement | null;
 		// Anchor on a neighbour rather than an index: the list may have changed under us.
+		// A group header carries no window, and the window beyond it is another project's,
+		// so a header on one side means anchoring on the other.
 		if (prev?.dataset.window) send({ t: "moveWindow", window: id, target: prev.dataset.window, where: "after" });
 		else if (next?.dataset.window) send({ t: "moveWindow", window: id, target: next.dataset.window, where: "before" });
 		else renderWindowList();
@@ -652,46 +666,128 @@ function startRowDrag(ev: PointerEvent, row: HTMLElement, id: string): void {
 	grip.addEventListener("pointercancel", end);
 }
 
+function agentAge(since: number | undefined): string {
+	if (!since) return "";
+	const s = Math.max(0, Math.floor(Date.now() / 1000) - since);
+	if (s < 60) return `${s}s`;
+	if (s < 3600) return `${Math.floor(s / 60)}m`;
+	if (s < 86400) return `${Math.floor(s / 3600)}h`;
+	return `${Math.floor(s / 86400)}d`;
+}
+
+const AGENT_ICON: Record<string, string> = { working: "●", done: "✔", idle: "○" };
+
+/** Same vocabulary as ~/bin/tmux-switch (C-a " on the desktop), so both pickers read alike. */
+function agentBadge(w: WindowInfo): HTMLElement | undefined {
+	const b = document.createElement("span");
+	const icon = w.agentState ? AGENT_ICON[w.agentState] : undefined;
+	if (icon) {
+		b.className = `badge agent-${w.agentState}`;
+		b.textContent = `${icon} ${agentAge(w.agentSince)}`;
+	} else if (w.bell) {
+		b.className = "badge bell";
+		b.textContent = "! bell";
+	} else return undefined;
+	return b;
+}
+
+// The command chip is noise for a shell, and for a pi its agent state already says it all
+const PLAIN_CMDS = new Set(["bash", "zsh", "sh", "fish", "node"]);
+
+interface WindowGroup {
+	root: string;
+	label: string;
+	windows: WindowInfo[];
+}
+
+/** Windows grouped by git project (side-agent worktrees folded into their repo), home first. */
+function windowGroups(): WindowGroup[] {
+	const groups = new Map<string, WindowGroup>();
+	for (const w of state.windows) {
+		const root = w.project?.root ?? w.paneCwd;
+		let g = groups.get(root);
+		if (!g) groups.set(root, (g = { root, label: w.project?.label ?? w.paneCwd, windows: [] }));
+		g.windows.push(w);
+	}
+	const key = (g: WindowGroup) => `${g.label === "~" ? 0 : 1}${g.label.toLowerCase()}`;
+	return [...groups.values()].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+}
+
 function renderWindowList(): void {
 	// a poll landing mid-drag would replace the node under the finger
 	if (dragging) return;
-	el.windowList.replaceChildren(
-		...state.windows.map((w) => {
-			const row = document.createElement("div");
-			row.className = "wrow";
-			row.dataset.window = w.id;
-			const grip = document.createElement("div");
-			grip.className = "grip";
-			grip.textContent = "⠿";
-			grip.title = "drag to reorder (renumbers the tmux windows)";
-			grip.onpointerdown = (ev) => startRowDrag(ev, row, w.id);
-			const meta = document.createElement("div");
-			meta.className = "meta";
-			const name = document.createElement("div");
-			name.className = `name${w.active ? " active" : ""}`;
-			name.textContent = `${w.index}: ${w.name} · ${w.paneCmd}`;
-			// The pane title is what an agent window actually says about itself ("π - CZ filter
-			// done; WSDP pricing next"); the tmux window name is usually just "sh". One line,
-			// clipped — wrapping would turn the list into a wall of prose.
-			const title = paneTitle(w);
-			if (title) {
-				const t = document.createElement("span");
-				t.className = "title";
-				t.textContent = ` ${title}`;
-				name.append(t);
-			}
-			const path = document.createElement("div");
-			path.className = "path";
-			path.textContent = w.paneCwd;
-			meta.append(name, path);
-			meta.onclick = () => {
-				selectWindow(w.id, { show: true });
-				closeDrawer();
-			};
-			row.append(grip, meta);
-			return row;
-		}),
-	);
+	el.windowList.replaceChildren(...windowGroups().flatMap((g) => [groupHeader(g), ...g.windows.map((w) => windowRow(w, g.root))]));
+}
+// ages in the badges would otherwise freeze while the drawer sits open
+setInterval(() => {
+	if (!el.drawer.hidden) renderWindowList();
+}, 30_000);
+
+function groupHeader(g: WindowGroup): HTMLElement {
+	const h = document.createElement("div");
+	h.className = "wgroup";
+	const label = document.createElement("span");
+	label.className = "label";
+	label.textContent = g.label;
+	h.append(label);
+	for (const s of ["done", "working"]) {
+		const n = g.windows.filter((w) => w.agentState === s).length;
+		if (!n) continue;
+		const c = document.createElement("span");
+		c.className = `count agent-${s}`;
+		c.textContent = `${AGENT_ICON[s]}${n}`;
+		h.append(c);
+	}
+	return h;
+}
+
+function windowRow(w: WindowInfo, root: string): HTMLElement {
+	const row = document.createElement("div");
+	row.className = "wrow";
+	row.dataset.window = w.id;
+	const grip = document.createElement("div");
+	grip.className = "grip";
+	grip.textContent = "⠿";
+	grip.title = "drag to reorder (renumbers the tmux windows)";
+	grip.onpointerdown = (ev) => startRowDrag(ev, row, w.id);
+	const meta = document.createElement("div");
+	meta.className = "meta";
+	const name = document.createElement("div");
+	name.className = `name${w.active ? " active" : ""}`;
+	name.textContent = `${w.index}: ${w.name}`;
+	const extra = (text: string, cls = "dim") => {
+		const s = document.createElement("span");
+		s.className = cls;
+		s.textContent = ` ${text}`;
+		name.append(s);
+	};
+	if (w.paneCmd && w.paneCmd !== w.name && !PLAIN_CMDS.has(w.paneCmd) && !w.agentState) extra(`[${w.paneCmd}]`);
+	const worktree = w.project?.worktree;
+	if (worktree !== undefined) extra(`⎇${worktree}`);
+	if (w.cwdGone) extra("(dir gone)", "gone");
+	// where in the repo, when not at its top (a worktree's own path says nothing new)
+	if (w.paneCwd !== root && worktree === undefined) {
+		extra(w.paneCwd.startsWith(`${root}/`) ? w.paneCwd.slice(root.length + 1) : w.paneCwd);
+	}
+	meta.append(name);
+	// The pane title is what an agent window actually says about itself ("CZ filter done;
+	// WSDP pricing next"); the tmux window name is usually just "sh". One line, clipped —
+	// wrapping would turn the list into a wall of prose.
+	const title = paneTitle(w);
+	if (title) {
+		const t = document.createElement("div");
+		t.className = "title";
+		t.textContent = title;
+		meta.append(t);
+	}
+	meta.onclick = () => {
+		selectWindow(w.id, { show: true });
+		closeDrawer();
+	};
+	row.append(grip, meta);
+	const badge = agentBadge(w);
+	if (badge) row.append(badge);
+	return row;
 }
 
 let readerBusy = false;

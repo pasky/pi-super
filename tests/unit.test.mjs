@@ -7,6 +7,7 @@ import { chooseActiveMetaClient, voiceInstructions } from "../dist/server/server
 import { piKeyToTmux, scrollBottomKey } from "../dist/server/pi-keybindings.js";
 import { Tmux, appOwnsPageKeys } from "../dist/server/tmux.js";
 import { storeUpload } from "../dist/server/uploads.js";
+import { foldWorktree, prettyPath, projectOf } from "../dist/server/projects.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -701,4 +702,34 @@ test("rotation keeps what is still owed, and a dead log says so", async () => {
 	writeFileSync(dir, ""); // the state dir is now a file: every write must fail
 	dead.record("into the void", "chat");
 	assert.ok(dead.broken, "a log that cannot be written must admit it, not pretend");
+});
+
+// --- window list grouping (mirrors ~/bin/tmux-switch) ------------------------
+
+test("prettyPath shortens project and home paths", () => {
+	assert.equal(prettyPath("/h/projects/hai/pi-super", "/h"), "hai/pi-super");
+	assert.equal(prettyPath("/h/src/linux", "/h"), "src/linux");
+	assert.equal(prettyPath("/h", "/h"), "~");
+	assert.equal(prettyPath("/h/notes", "/h"), "~/notes");
+	assert.equal(prettyPath("/hx/notes", "/h"), "/hx/notes");
+	assert.equal(prettyPath("/etc", "/h"), "/etc");
+});
+
+test("foldWorktree files side-agent worktrees under their repo", () => {
+	assert.deepEqual(foldWorktree("/h/projects/pi-super-agent-worktree-3", "/h"), {
+		root: "/h/projects/pi-super",
+		label: "pi-super",
+		worktree: 3,
+	});
+	assert.deepEqual(foldWorktree("/h/projects/pi-super", "/h"), { root: "/h/projects/pi-super", label: "pi-super" });
+});
+
+test("projectOf falls back to the path outside git and for a vanished dir", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-super-proj-"));
+	try {
+		assert.equal((await projectOf(dir)).root, dir);
+		assert.equal((await projectOf(join(dir, "gone-agent-worktree-2"))).root, join(dir, "gone"));
+	} finally {
+		rmSync(dir, { recursive: true });
+	}
 });

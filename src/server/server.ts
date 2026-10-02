@@ -519,7 +519,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				sendJson(res, 200, {
 					base,
 					sessions,
-					windows: await tmux.listWindows(base),
+					windows: await tmux.listWindowsWithProjects(base),
 					tmux: await tmux.version(),
 					host: req.headers.host,
 				});
@@ -794,7 +794,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 
 		let lastWindows = "";
 		const pushWindows = async () => {
-			const windows = await tmux.listWindows(term.sessionName);
+			const windows = await tmux.listWindowsWithProjects(term.sessionName);
 			const json = JSON.stringify(windows);
 			if (json !== lastWindows) {
 				lastWindows = json;
