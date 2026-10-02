@@ -336,8 +336,13 @@ async function main() {
 	await wait(3000);
 	// where on screen the *output* line prints the path (the echoed command line has it too)
 	const spotOf = (needle) => c.evaluate(`(() => {
-    const node = document.getElementById("reader-text").firstChild;
-    const text = node.data, at = text.lastIndexOf(${JSON.stringify(needle)});
+    // URLs are links, so the capture is several text nodes: search them one by one
+    const w = document.createTreeWalker(document.getElementById("reader-text"), NodeFilter.SHOW_TEXT);
+    let node, at = -1;
+    for (let n; (n = w.nextNode()); ) {
+      const i = n.data.lastIndexOf(${JSON.stringify(needle)});
+      if (i >= 0) { node = n; at = i; }
+    }
     if (at < 0) return null;
     const r = document.createRange();
     r.setStart(node, at); r.setEnd(node, at + 4);
@@ -378,6 +383,29 @@ async function main() {
 	await wait(800);
 	const afterProse = await c.evaluate(`!document.getElementById("peek").hidden`);
 	log("peek on prose stays closed:", !afterProse);
+
+	// URLs in the capture are real links, without the sentence's full stop
+	sh("tmux", ["-L", SOCKET, "send-keys", "-t", "phone:notes", "clear; echo 'see https://example.com/w/A_(b)?x=1. and (https://example.org/z)'", "Enter"]);
+	await wait(3000);
+	const links = await c.evaluate(`[...document.querySelectorAll("#reader-text a")].map(a => a.getAttribute("href") + " " + a.target)`);
+	log("reader links:", JSON.stringify(links));
+	// a selection survives the capture refresh, even though the pane changed under it
+	const selectedBefore = await c.evaluate(`(() => {
+    const a = document.querySelector("#reader-text a");
+    getSelection().selectAllChildren(a);
+    return getSelection().toString();
+  })()`);
+	sh("tmux", ["-L", SOCKET, "send-keys", "-t", "phone:notes", "echo after-selection", "Enter"]);
+	await wait(3500);
+	const selection = await c.evaluate(`(() => {
+    const kept = getSelection().toString();
+    const held = !document.getElementById("reader-text").textContent.includes("\\nafter-selection");
+    getSelection().removeAllRanges();
+    return { kept, held };
+  })()`);
+	await wait(3500);
+	selection.caughtUp = await c.evaluate(`document.getElementById("reader-text").textContent.includes("\\nafter-selection")`);
+	log("reader selection:", JSON.stringify({ selectedBefore, ...selection }));
 
 	// a directory is a listing, and every row of it is another tap
 	await c.evaluate(`window.piSuper.peek.open({ path: ${JSON.stringify(STATE_DIR)} }); 1`);
@@ -532,6 +560,28 @@ async function main() {
 	const mouseTapped = await c.evaluate(`!document.getElementById("peek").hidden`);
 	await c.evaluate(`window.piSuper.term.write("\\x1b[?1000l"); 1`);
 	log("mouse-mode tap:", JSON.stringify({ mode: mouseMode, opened: mouseTapped }));
+
+	// and a URL on the raw grid opens, through the same anchor click a link would make
+	sh("tmux", ["-L", SOCKET, "send-keys", "-t", "phone:notes", "clear; echo 'go https://example.com/raw.'", "Enter"]);
+	await wait(2500);
+	const urlSpot = await c.evaluate(`(() => {
+    const screen = document.querySelector("#term .xterm-screen");
+    const rows = [...document.querySelectorAll("#term .xterm-rows > div")];
+    const row = rows.findIndex(r => /^go https/.test(r.textContent));
+    if (row < 0) return null;
+    const b = screen.getBoundingClientRect();
+    const cols = window.piSuper.term.cols;
+    window.__opened = [];
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () { window.__opened.push(this.href); };
+    window.__restoreClick = () => { HTMLAnchorElement.prototype.click = click; };
+    return { x: b.x + (b.width / cols) * 10.5, y: b.y + (b.height / rows.length) * (row + 0.5) };
+  })()`);
+	if (!urlSpot) throw new Error("the raw terminal never showed the URL we printed");
+	await c.tap(urlSpot.x, urlSpot.y);
+	await wait(600);
+	const rawOpened = await c.evaluate(`(() => { window.__restoreClick(); return window.__opened; })()`);
+	log("raw URL tap opened:", JSON.stringify(rawOpened));
 	await setView("reader");
 
 	// drawer
@@ -773,6 +823,15 @@ async function main() {
 		["a :line suffix lands on that line", peeked.hit === "beta"],
 		["tapping an image path shows the image", peekedImg.open && peekedImg.decoded],
 		["tapping prose opens nothing", !afterProse],
+		[
+			"URLs in the reader are links, minus trailing punctuation",
+			links.includes("https://example.com/w/A_(b)?x=1 _blank") && links.includes("https://example.org/z _blank"),
+		],
+		[
+			"a reader selection survives refreshes, which catch up once it is gone",
+			selectedBefore !== "" && selection.kept === selectedBefore && selection.held && selection.caughtUp,
+		],
+		["tapping a URL in the raw terminal opens it", rawOpened.length === 1 && rawOpened[0] === "https://example.com/raw"],
 		["tapping a path in the raw terminal opens it too", rawPeek.open && rawPeek.decoded && rawPeek.path.endsWith("peek-me.png")],
 		["code is highlighted, block comments across lines", hl.k > 0 && hl.s > 0 && hl.c > 0 && hl.n > 0 && hl.blockLine2],
 		["markdown gets prose rules, and code rules inside its fences", md.heading && md.prose && md.bullet && md.fenced && md.quote],

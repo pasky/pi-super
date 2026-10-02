@@ -162,6 +162,14 @@ main {
 	user-select: text;
 }
 
+/* links in captured text: visibly tappable, but not loud enough to drown the output */
+#reader a,
+.chat a {
+	color: #79b8ff;
+	text-decoration: underline;
+	text-decoration-color: #79b8ff66;
+}
+
 #meta {
 	position: absolute;
 	inset: 0;

@@ -1,5 +1,7 @@
 /** Meta-agent chat view: talks to pi-super's `pi --mode rpc` child over /ws/meta. */
 
+import { linkify } from "./links.js";
+
 export interface ChatItem {
 	kind: "user" | "assistant" | "tool" | "speak" | "system";
 	id: number;
@@ -99,9 +101,9 @@ export function createMeta(container: HTMLElement): MetaApi {
 				if (item.result) node.textContent = `${item.name}\n${item.result}`;
 			};
 		} else if (item.kind === "speak") {
-			node.textContent = `🔊 ${item.text ?? ""}`;
+			linkify(node, `🔊 ${item.text ?? ""}`);
 		} else {
-			node.textContent = item.text ?? "";
+			linkify(node, item.text ?? "");
 		}
 		if (stick) container.scrollTop = container.scrollHeight;
 	}

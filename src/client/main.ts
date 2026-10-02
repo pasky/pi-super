@@ -4,6 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import { authState, enrollPasskey, gate, loginWithPasskey, logout } from "./auth.js";
 import { createDictation } from "./dictate.js";
 import { createMeta } from "./meta.js";
+import { linkify, openUrl, urlAt } from "./links.js";
 import { initPeek, pathAt } from "./peek.js";
 import "./style.css";
 import { createVoice } from "./voice.js";
@@ -791,6 +792,13 @@ function windowRow(w: WindowInfo, root: string): HTMLElement {
 }
 
 let readerBusy = false;
+/** what the reader shows, so an unchanged capture leaves the DOM (and any selection) alone */
+let readerShown: { pane: string; body: string } | undefined;
+/** A selection in the reader is someone copying; replacing the text under it ends that. */
+const selectingInReader = (): boolean => {
+	const sel = window.getSelection();
+	return !!sel && !sel.isCollapsed && sel.rangeCount > 0 && el.reader.contains(sel.getRangeAt(0).commonAncestorContainer);
+};
 async function refreshReader(): Promise<void> {
 	const w = activeWindow();
 	if (!w || readerBusy) return; // never let refreshes overlap and land out of order
@@ -805,7 +813,12 @@ async function refreshReader(): Promise<void> {
 		}
 		const body = (await res.text()).replace(/\n+$/, "");
 		if (state.view !== "reader" || activeWindow()?.paneId !== pane) return; // stale
-		el.readerText.textContent = body;
+		// The capture refreshes every 2.5 s and a pi TUI's spinner changes it every time, so
+		// without this a long-press selection was wiped before the copy menu could be reached.
+		// The next refresh after the selection is dropped catches up.
+		if (selectingInReader() && readerShown?.pane === pane) return;
+		if (readerShown?.pane !== pane || readerShown.body !== body) linkify(el.readerText, body);
+		readerShown = { pane, body };
 		state.readerCwd = w.paneCwd; // snapshotted with the text, for resolving paths tapped in it
 		if (keepBottom) el.reader.scrollTop = el.reader.scrollHeight;
 	} catch (err) {
@@ -857,6 +870,8 @@ el.term.addEventListener("click", (e) => {
 	const row = Math.floor(((e.clientY - r.top) / r.height) * term.rows);
 	if (col < 0 || row < 0 || col >= term.cols || row >= term.rows) return;
 	const hit = cellText(row, col);
+	const url = hit && urlAt(hit.text, hit.index);
+	if (url) return openUrl(url);
 	const target = hit && pathAt(hit.text, hit.index);
 	if (target) peek.open(target);
 });
