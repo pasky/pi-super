@@ -9,11 +9,23 @@ import { piKeyToTmux, scrollBottomKey } from "../dist/server/pi-keybindings.js";
 import { Tmux, appOwnsPageKeys } from "../dist/server/tmux.js";
 import { storeUpload } from "../dist/server/uploads.js";
 import { foldWorktree, prettyPath, projectOf } from "../dist/server/projects.js";
+import { subagentExtensions } from "../dist/server/meta.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 after(removeTempDirs);
+
+// --- meta agent extensions ------------------------------------------------
+
+test("meta agent loads amplike's subagent.extensions, resolved like amplike does", () => {
+	const dir = tempDir("pi-super-agentdir-");
+	assert.deepEqual(subagentExtensions(dir), [], "no amplike.json: nothing extra");
+	writeFileSync(join(dir, "amplike.json"), JSON.stringify({ subagent: { extensions: ["extensions/p.ts", "~/x.ts", "/abs/y.ts", " ", 3] } }));
+	assert.deepEqual(subagentExtensions(dir), [join(dir, "extensions/p.ts"), join(homedir(), "x.ts"), "/abs/y.ts"]);
+	writeFileSync(join(dir, "amplike.json"), "{ not json");
+	assert.deepEqual(subagentExtensions(dir), []);
+});
 
 // --- tmux output framing ---------------------------------------------------
 // tmux >= 3.4 escapes control characters in non-tty output, so fields are framed

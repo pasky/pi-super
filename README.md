@@ -114,6 +114,12 @@ Options:
       --url               Print the access URL and exit
 ```
 
+The meta agent runs without your global pi extensions, except those listed in
+[pi-amplike](https://github.com/pasky/pi-amplike)'s `amplike.json` `subagent.extensions`,
+the same opt-in list amplike subagents use. Put a per-provider system prompt extension
+there if you're on an Anthropic subscription: requests led by pi's default prompt are
+rejected with 400 "Third-party apps now draw from your extra usage".
+
 Optionally, you can also install a thin Android native app wrapper - it will
 give a call-like treatment to the voice chat (it'll keep working with the
 screen off and talk through your handsfree).  Ask your Pi to walk you through

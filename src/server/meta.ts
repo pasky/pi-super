@@ -21,6 +21,35 @@ export interface MetaOptions {
 	watchdogMs?: number;
 }
 
+/**
+ * Extensions the user vouched for in headless agents: pi-amplike's `subagent.extensions`
+ * (amplike.json), resolved the way amplike resolves them (relative to the agent dir, `~`
+ * expanded).
+ *
+ * The meta agent runs with -ne, which also drops whatever configures the session from
+ * `before_agent_start`. The case that forced this: a per-provider system prompt. Anthropic's
+ * subscription endpoint rejects pi's default prompt with 400 "Third-party apps now draw from
+ * your extra usage", so without the user's prompt extension super cannot say a word. Amplike
+ * subagents have the same constraint, and the user has already listed what fixes it there.
+ */
+export function subagentExtensions(agentDir = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent")): string[] {
+	let configured: unknown;
+	try {
+		configured = JSON.parse(readFileSync(join(agentDir, "amplike.json"), "utf8"))?.subagent?.extensions;
+	} catch {
+		return [];
+	}
+	if (!Array.isArray(configured)) return [];
+	return configured
+		.filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+		.map((p) => {
+			const raw = p.trim();
+			if (raw === "~") return homedir();
+			if (raw.startsWith("~/")) return join(homedir(), raw.slice(2));
+			return resolve(agentDir, raw);
+		});
+}
+
 /** Prefix for prompts pi-super injects itself, so rehydration can hide them later. */
 const INTERNAL_PROMPT = "[pi-super]";
 
@@ -157,7 +186,10 @@ export class MetaAgent extends EventEmitter {
 		// -ne keeps the meta agent predictable: only our tools, none of the user's
 		// globally installed packages (status widgets, side-agents, mood tags, ...).
 		const args = ["--mode", "rpc", "-n", "pi-super meta", "-e", ext];
-		if (!this.opts.inheritExtensions) args.push("-ne");
+		if (!this.opts.inheritExtensions) {
+			args.push("-ne");
+			for (const path of subagentExtensions()) args.push("-e", path);
+		}
 		if (existsSync(prompt)) args.push("--append-system-prompt", prompt);
 		if (this.opts.model) args.push("--model", this.opts.model);
 		// Persist sessions in our own dir so a pi-super restart resumes the conversation
