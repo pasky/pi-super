@@ -324,6 +324,58 @@ setInterval(() => {}, 1000);
 	await meta.stop();
 });
 
+test("a turn that dies on a provider error is spoken, one that recovers is not", async () => {
+	const dir = tempDir("pi-super-turn-error-");
+	const fakePi = join(dir, "fake-pi.mjs");
+	// first prompt: the real 400 shape; second: the same error, then a successful retry
+	writeFileSync(
+		fakePi,
+		`process.stdin.setEncoding("utf8");
+let buf = "";
+let n = 0;
+const say = (ev) => process.stdout.write(JSON.stringify(ev) + "\\n");
+const err = { role: "assistant", content: [], stopReason: "error", errorMessage: '400 {"type":"error","error":{"type":"invalid_request_error","message":"Third-party apps now draw from your extra usage."}}' };
+process.stdin.on("data", (chunk) => {
+	buf += chunk;
+	if (!buf.includes("\\n")) return;
+	buf = "";
+	say({ type: "agent_start" });
+	say({ type: "message_end", message: { role: "user", content: [] } });
+	say({ type: "message_end", message: err });
+	if (++n === 2) say({ type: "message_end", message: { role: "assistant", content: [], stopReason: "stop" } });
+	say({ type: "agent_settled" });
+});
+setInterval(() => {}, 1000);
+`,
+	);
+	const shim = join(dir, "pi");
+	writeFileSync(shim, `#!/bin/sh\nexec ${process.execPath} ${fakePi}\n`, { mode: 0o755 });
+	const { MetaAgent } = await import("../dist/server/meta.js");
+	const meta = new MetaAgent({
+		metaDir: join(import.meta.dirname, "..", "src", "meta"),
+		socketArgs: [],
+		piBin: shim,
+		sessionDir: join(dir, "sessions"),
+	});
+	const spoken = [];
+	const systems = [];
+	meta.on("speak", (s) => spoken.push(s));
+	meta.on("item", (item) => item.kind === "system" && systems.push(item.text));
+	const settled = () => new Promise((resolve) => meta.once("settled", resolve));
+
+	let done = settled();
+	meta.prompt("how many windows?");
+	await done;
+	assert.deepEqual(spoken, [{ message: "I couldn't finish that, my model call failed: Third-party apps now draw from your extra usage.", kind: "final" }]);
+	assert.ok(systems.some((t) => t.startsWith("turn failed: 400 ")), systems.join(" | "));
+
+	done = settled();
+	meta.prompt("and now?");
+	await done;
+	assert.equal(spoken.length, 1, "a recovered error stays quiet");
+	await meta.stop();
+});
+
 test("a turn that goes silent is restarted and re-asked", async () => {
 	const dir = tempDir("pi-super-meta-");
 	const log = join(dir, "prompts.log");

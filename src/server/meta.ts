@@ -50,6 +50,24 @@ export function subagentExtensions(agentDir = process.env.PI_CODING_AGENT_DIR ??
 		});
 }
 
+/**
+ * The human part of a provider error, for speaking. pi hands them over as the raw HTTP body
+ * (`400 {"type":"error","error":{"message":...}}`), which read aloud is mostly punctuation.
+ */
+export function providerErrorText(raw: string): string {
+	const brace = raw.indexOf("{");
+	if (brace >= 0) {
+		try {
+			const body = JSON.parse(raw.slice(brace)) as { error?: { message?: unknown }; message?: unknown };
+			const message = body.error?.message ?? body.message;
+			if (typeof message === "string" && message) return message.slice(0, 200);
+		} catch {
+			// not JSON after all: fall through to the raw text
+		}
+	}
+	return raw.slice(0, 200);
+}
+
 /** Prefix for prompts pi-super injects itself, so rehydration can hide them later. */
 const INTERNAL_PROMPT = "[pi-super]";
 
@@ -116,6 +134,8 @@ export class MetaAgent extends EventEmitter {
 	private stopGen = 0;
 	/** the user turn in flight, so a rescue can ask it again instead of losing it */
 	private lastPrompt: string | undefined;
+	/** set while the turn's latest assistant message is a provider error; a later good one clears it */
+	private turnError: string | undefined;
 	/** when pi started summarizing the conversation, 0 if it is not; see checkStall() */
 	private compactingSince = 0;
 	/** next start() must not resume: the user asked for a clean slate */
@@ -306,6 +326,7 @@ export class MetaAgent extends EventEmitter {
 		// once per cooldown, forever.
 		this.turnPending = false;
 		this.lastPrompt = undefined;
+		this.turnError = undefined;
 		this.assistant = undefined;
 		this.compactingSince = 0;
 		this.pendingTools.clear();
@@ -508,6 +529,7 @@ export class MetaAgent extends EventEmitter {
 				this.push({ kind: "system", id: 0, text: `extension error: ${String(ev.error ?? "").slice(0, 200)}` });
 				break;
 			case "agent_start":
+				this.turnError = undefined;
 				this.busy = true;
 				this.emit("state", this.state);
 				break;
@@ -517,6 +539,14 @@ export class MetaAgent extends EventEmitter {
 				this.lastPrompt = undefined;
 				// whatever the user asked has now been answered; the prompt log can let it go
 				this.emit("settled");
+				// A turn that died on a provider error produces no text and no speak call, so
+				// without this the call says "checking" and then nothing, forever. "final", because
+				// it is the request's answer: gpt-live may keep a "status" (commentary) to itself.
+				if (this.turnError) {
+					this.push({ kind: "system", id: 0, text: `turn failed: ${this.turnError.slice(0, 300)}` });
+					this.emit("speak", { message: `I couldn't finish that, my model call failed: ${providerErrorText(this.turnError)}`, kind: "final" });
+					this.turnError = undefined;
+				}
 				if (this.assistant && this.assistant.kind === "assistant") {
 					this.assistant.done = true;
 					this.patch(this.assistant);
@@ -524,6 +554,13 @@ export class MetaAgent extends EventEmitter {
 				this.assistant = undefined;
 				this.emit("state", this.state);
 				break;
+			case "message_end": {
+				const msg = ev.message as { role?: string; stopReason?: string; errorMessage?: string } | undefined;
+				if (msg?.role !== "assistant") break;
+				// an error that auto-retry then recovers from is followed by a good message
+				this.turnError = msg.stopReason === "error" ? String(msg.errorMessage ?? "unknown error") : undefined;
+				break;
+			}
 			case "message_update": {
 				const delta = ev.assistantMessageEvent as { type?: string; delta?: string } | undefined;
 				if (delta?.type !== "text_delta" || !delta.delta) break;
