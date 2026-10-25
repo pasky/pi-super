@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, test } from "node:test";
+import { removeTempDirs, tempDir } from "./lib/tmp.mjs";
 import { isAuthed, originAllowed, parseCookies, requestToken, tokenEquals } from "../dist/server/auth.js";
 import { parseArgs } from "../dist/server/config.js";
 import { buildVocabulary, dictationInstructions } from "../dist/server/dictation.js";
@@ -8,9 +9,11 @@ import { piKeyToTmux, scrollBottomKey } from "../dist/server/pi-keybindings.js";
 import { Tmux, appOwnsPageKeys } from "../dist/server/tmux.js";
 import { storeUpload } from "../dist/server/uploads.js";
 import { foldWorktree, prettyPath, projectOf } from "../dist/server/projects.js";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+
+after(removeTempDirs);
 
 // --- tmux output framing ---------------------------------------------------
 // tmux >= 3.4 escapes control characters in non-tty output, so fields are framed
@@ -113,7 +116,7 @@ test("pi keybinding ids translate to tmux key names", () => {
 });
 
 test("scrollBottomKey follows the local pi config and falls back to stock End", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-keys-"));
+	const dir = tempDir("pi-super-keys-");
 	assert.equal(scrollBottomKey(dir), "End", "no config file");
 	writeFileSync(join(dir, "keybindings.json"), JSON.stringify({ "tui.altScreen.bottom": ["ctrl+end"] }));
 	assert.equal(scrollBottomKey(dir), "C-End", "rebound");
@@ -156,7 +159,7 @@ test("\u21ca routes by pane kind: copy mode, pi, other fullscreen, shell", async
 
 test("a prompt survives the agent that never answered it", async () => {
 	const { PromptLog } = await import("../dist/server/prompts.js");
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-prompts-"));
+	const dir = tempDir("pi-super-prompts-");
 	const log = new PromptLog(dir);
 	const answered = log.record("what is the build status", "chat");
 	const lost = log.record("a long batch of feedback", "voice");
@@ -177,7 +180,7 @@ test("a prompt survives the agent that never answered it", async () => {
 
 test("the prompt log survives a torn line and forgets ancient prompts", async () => {
 	const { PromptLog } = await import("../dist/server/prompts.js");
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-prompts-"));
+	const dir = tempDir("pi-super-prompts-");
 	const file = join(dir, "prompts.jsonl");
 	const old = Date.now() - 8 * 24 * 60 * 60 * 1000;
 	writeFileSync(
@@ -230,7 +233,7 @@ test("origin must match host, and scheme must not downgrade", () => {
 // --- uploads ---------------------------------------------------------------
 
 test("uploads are sniffed, renamed and mode 0600", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-test-"));
+	const dir = tempDir("pi-super-test-");
 	const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 	const path = storeUpload(dir, png, "../../etc/passwd", "text/plain");
 	assert.ok(path.startsWith(join(dir, "uploads")), `${path} escaped the upload dir`);
@@ -275,7 +278,7 @@ test("parseArgs maps flags and rejects nonsense", () => {
 // --- meta agent watchdog ---------------------------------------------------
 
 test("client_show tool completion requests a validated foreground-client switch", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-client-show-"));
+	const dir = tempDir("pi-super-client-show-");
 	const fakePi = join(dir, "fake-pi.mjs");
 	writeFileSync(
 		fakePi,
@@ -310,7 +313,7 @@ setInterval(() => {}, 1000);
 });
 
 test("a turn that goes silent is restarted and re-asked", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-meta-"));
+	const dir = tempDir("pi-super-meta-");
 	const log = join(dir, "prompts.log");
 	// A pi that accepts a prompt, claims to start work, and then never says anything
 	// again — exactly the wedged provider stream seen in the field.
@@ -370,7 +373,7 @@ setInterval(() => {}, 1000);
 });
 
 test("a tool-heavy turn does not push the user's own messages out of the chat", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-meta-"));
+	const dir = tempDir("pi-super-meta-");
 	// a pi that answers every prompt with a flood of tool calls, as a real research turn does
 	const fakePi = join(dir, "fake-pi.mjs");
 	writeFileSync(
@@ -420,7 +423,7 @@ setInterval(() => {}, 1000);
 });
 
 test("compaction is announced and survives the watchdog", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-compact-"));
+	const dir = tempDir("pi-super-compact-");
 	// Compaction is one long blocking summarization call: start event, then nothing on the
 	// wire for as long as it takes. That silence must not be mistaken for a wedged stream.
 	const fakePi = join(dir, "fake-pi.mjs");
@@ -474,7 +477,7 @@ setInterval(() => {}, 1000);
 });
 
 test("a compaction that never finishes is still rescued", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-compact-stuck-"));
+	const dir = tempDir("pi-super-compact-stuck-");
 	// The summarization call can wedge like any other provider call. Waiting on it forever
 	// would mean the one turn nobody can nudge also switches the watchdog off for good.
 	const fakePi = join(dir, "fake-pi.mjs");
@@ -521,7 +524,7 @@ setInterval(() => {}, 1000);
 });
 
 test("/new on a dead agent starts clean instead of resuming the old context", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-newsession-"));
+	const dir = tempDir("pi-super-newsession-");
 	const argvLog = join(dir, "argv.log");
 	const sessions = join(dir, "sessions");
 	mkdirSync(sessions, { recursive: true });
@@ -560,7 +563,7 @@ setInterval(() => {}, 1000);
 
 test("a second process's revocation is honoured, not overwritten", async () => {
 	const { PasskeyStore } = await import("../dist/server/webauthn.js");
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-pk-"));
+	const dir = tempDir("pi-super-pk-");
 	const server = new PasskeyStore(dir);
 	// hand-write a credential + session, as a real enrolment would leave behind
 	writeFileSync(
@@ -585,7 +588,7 @@ test("a second process's revocation is honoured, not overwritten", async () => {
 
 test("one session logs out without evicting the others", async () => {
 	const { PasskeyStore } = await import("../dist/server/webauthn.js");
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-pk2-"));
+	const dir = tempDir("pi-super-pk2-");
 	const store = new PasskeyStore(dir);
 	const sessions = ["a", "b"].map((id) => ({
 		id,
@@ -607,7 +610,7 @@ test("one session logs out without evicting the others", async () => {
 
 test("readPeek resolves against the pane cwd and classifies what it finds", async () => {
 	const { readPeek, MAX_TEXT_BYTES } = await import("../dist/server/files.js");
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-peek-"));
+	const dir = tempDir("pi-super-peek-");
 	writeFileSync(join(dir, "note.txt"), "hello\nworld\n");
 	writeFileSync(join(dir, "shot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
 	writeFileSync(join(dir, "core.bin"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 0, 1]));
@@ -678,7 +681,7 @@ test("dictationInstructions carries the prompt plus the vocabulary", () => {
 
 test("rotation keeps what is still owed, and a dead log says so", async () => {
 	const { PromptLog } = await import("../dist/server/prompts.js");
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-prompts-"));
+	const dir = tempDir("pi-super-prompts-");
 	const log = new PromptLog(dir);
 	const owed = log.record("the batch of feedback", "voice");
 	// push the log past the 4 MiB rotation threshold with answered traffic
@@ -725,7 +728,7 @@ test("foldWorktree files side-agent worktrees under their repo", () => {
 });
 
 test("projectOf falls back to the path outside git and for a vanished dir", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-proj-"));
+	const dir = tempDir("pi-super-proj-");
 	try {
 		assert.equal((await projectOf(dir)).root, dir);
 		assert.equal((await projectOf(join(dir, "gone-agent-worktree-2"))).root, join(dir, "gone"));

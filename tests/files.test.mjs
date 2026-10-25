@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { MAX_DIR_ENTRIES, readPeek } from "../dist/server/files.js";
+import { removeTempDirs, tempDir } from "./lib/tmp.mjs";
+
+after(removeTempDirs);
 
 // The peek endpoint reads whatever the terminal just mentioned, which is anything at all
 // on this machine. These are the cases where "anything at all" bites back.
 
 test("nothing is served as a type the browser would render by itself", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-peek-svg-"));
+	const dir = tempDir("pi-super-peek-svg-");
 	writeFileSync(join(dir, "evil.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
 	writeFileSync(join(dir, "page.html"), "<h1>hi</h1>");
 	// navigating to /api/file?path=evil.svg must not produce a same-origin scripted
@@ -33,7 +35,7 @@ test("a short read is reported, not silently passed off as the whole file", () =
 });
 
 test("a fifo cannot wedge the server, and neither can a symlink loop", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-peek-fifo-"));
+	const dir = tempDir("pi-super-peek-fifo-");
 	execFileSync("mkfifo", [join(dir, "pipe")]);
 	symlinkSync(join(dir, "loop"), join(dir, "loop"));
 	// nobody is writing to the fifo: without O_NONBLOCK (and the stat check) this hangs
@@ -45,7 +47,7 @@ test("a fifo cannot wedge the server, and neither can a symlink loop", () => {
 });
 
 test("a huge directory is capped instead of materialised", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-peek-big-"));
+	const dir = tempDir("pi-super-peek-big-");
 	mkdirSync(join(dir, "d"));
 	for (let i = 0; i < MAX_DIR_ENTRIES + 50; i++) writeFileSync(join(dir, `f${i}`), "x");
 	const r = readPeek(dir);

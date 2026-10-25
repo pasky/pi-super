@@ -17,10 +17,10 @@
  * Requires: piper + a voice model (see PIPER_MODEL), google-chrome, a tmux binary.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WebSocket } from "ws";
+import { killAndWait, onSignal, removeTempDir, tempDir } from "./lib/tmp.mjs";
 
 const KEEP = process.argv.includes("--keep");
 const QUESTION =
@@ -32,13 +32,14 @@ const CHROME = process.env.CHROME_BIN ?? "google-chrome";
 const PORT = 8797;
 const CDP_PORT = 9333;
 const SOCKET = "voicetest";
-const STATE_DIR = mkdtempSync(join(tmpdir(), "pi-super-voice-"));
+const STATE_DIR = tempDir("pi-super-voice-", { keep: KEEP });
 
 const log = (...a) => console.log("·", ...a);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: "utf8", ...opts });
 
-const cleanups = [];
+// reverse order: the state dir goes last, once chrome and the server have exited
+const cleanups = [() => removeTempDir(STATE_DIR)];
 async function cleanup() {
 	for (const fn of cleanups.reverse()) {
 		try {
@@ -48,7 +49,7 @@ async function cleanup() {
 		}
 	}
 }
-process.on("SIGINT", () => cleanup().then(() => process.exit(130)));
+onSignal(cleanup);
 
 // ---------------------------------------------------------------- 1. the voice
 
@@ -86,7 +87,7 @@ function startServer() {
 	let out = "";
 	proc.stdout.on("data", (d) => (out += d));
 	proc.stderr.on("data", (d) => (out += d));
-	cleanups.push(() => proc.kill());
+	cleanups.push(() => killAndWait(proc));
 	return { proc, log: () => out };
 }
 
@@ -144,7 +145,7 @@ async function startChrome(micWav) {
 	);
 	let err = "";
 	proc.stderr.on("data", (d) => (err += d));
-	cleanups.push(() => proc.kill());
+	cleanups.push(() => killAndWait(proc));
 	for (let i = 0; i < 60; i++) {
 		await wait(250);
 		try {

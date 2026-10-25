@@ -9,14 +9,14 @@
  */
 import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { removeTempDir, tempDir } from "./lib/tmp.mjs";
 
-const OUT = mkdtempSync(join(tmpdir(), "pi-super-native-"));
-after(() => rmSync(OUT, { recursive: true, force: true }));
+const OUT = tempDir("pi-super-native-");
+after(() => removeTempDir(OUT));
 
 // A config file rather than flags: `types: []` keeps @types/node out (this file is
 // browser-only, and node's own .d.ts do not even resolve under these settings).

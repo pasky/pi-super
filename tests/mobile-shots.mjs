@@ -10,17 +10,17 @@
  * Bluetooth audio routing, and background lifecycle.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WebSocket } from "ws";
+import { killAndWait, onSignal, removeTempDir, tempDir } from "./lib/tmp.mjs";
 
 const KEEP = process.argv.includes("--keep");
 const CHROME = process.env.CHROME_BIN ?? "google-chrome";
 const PORT = 8796;
 const CDP_PORT = 9334;
 const SOCKET = "mobiletest";
-const STATE_DIR = mkdtempSync(join(tmpdir(), "pi-super-mobile-"));
+const STATE_DIR = tempDir("pi-super-mobile-", { keep: KEEP });
 const SHOTS = "/tmp/pi-super-shots";
 
 // Pixel 7-ish: what most of these phones look like to CSS.
@@ -31,7 +31,8 @@ const UA =
 const log = (...a) => console.log("·", ...a);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: "utf8", ...opts });
-const cleanups = [];
+// reverse order: the state dir goes last, once chrome and the server have exited
+const cleanups = [() => removeTempDir(STATE_DIR)];
 const cleanup = async () => {
 	for (const fn of cleanups.reverse()) {
 		try {
@@ -41,6 +42,7 @@ const cleanup = async () => {
 		}
 	}
 };
+onSignal(cleanup);
 
 async function cdp(url) {
 	const ws = new WebSocket(url, { maxPayload: 64 * 1024 * 1024 });
@@ -135,7 +137,7 @@ async function main() {
 		env: { ...process.env, PI_SUPER_STATE_DIR: STATE_DIR },
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	cleanups.push(() => server.kill());
+	cleanups.push(() => killAndWait(server));
 	await wait(2000);
 	const token = readFileSync(join(STATE_DIR, "token"), "utf8").trim();
 
@@ -146,6 +148,9 @@ async function main() {
 			`--remote-debugging-port=${CDP_PORT}`,
 			`--user-data-dir=${join(STATE_DIR, "chrome")}`,
 			"--no-first-run",
+			// no per-profile component/model downloads: the profile is thrown away anyway
+			"--disable-component-update",
+			"--disable-features=OptimizationGuideModelDownloading,OptimizationHintsFetching,OptimizationTargetPrediction",
 			"--no-sandbox",
 			"--disable-gpu",
 			`--window-size=${DEVICE.width},${DEVICE.height}`,
@@ -153,7 +158,7 @@ async function main() {
 		],
 		{ stdio: ["ignore", "pipe", "pipe"] },
 	);
-	cleanups.push(() => chrome.kill());
+	cleanups.push(() => killAndWait(chrome));
 	let target;
 	for (let i = 0; i < 60 && !target; i++) {
 		await wait(250);

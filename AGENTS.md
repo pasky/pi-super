@@ -41,6 +41,9 @@ explicitly that the server was restarted.
 - `node tests/smoke.mjs <url> <token>` — e2e against a live tmux; needs a throwaway session
   (it types into panes and kills windows). Extract the token with
   `grep -oP 'token=\K\S+'`, or start the server with `--auth token`.
+- Scratch/state dirs in tests come from `tempDir()` in `tests/lib/tmp.mjs`, never bare
+  `mkdtemp`: they are removed on exit and on SIGINT/SIGTERM (after Chrome/servers are
+  killed and awaited via `killAndWait`). `PI_SUPER_KEEP_TMP=1` keeps them and prints paths.
 
 ## Finishing a change
 

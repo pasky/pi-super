@@ -15,10 +15,10 @@
  * how long after you stop talking the text is complete. See docs/dictation.md.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { WebSocket } from "ws";
+import { killAndWait, onSignal, removeTempDir, tempDir } from "./lib/tmp.mjs";
 
 const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const MIC = args[0] ?? "/tmp/jargon_mic.wav";
@@ -33,13 +33,14 @@ const CHROME = process.env.CHROME_BIN ?? "google-chrome";
 const PORT = 8794;
 const CDP_PORT = 9336;
 const SOCKET = "dicttest";
-const STATE_DIR = mkdtempSync(join(tmpdir(), "pi-super-dict-"));
+const STATE_DIR = tempDir("pi-super-dict-");
 
 const log = (...a) => console.log("·", ...a);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const sh = (cmd, argv, opts = {}) => spawnSync(cmd, argv, { encoding: "utf8", ...opts });
 
-const cleanups = [];
+// reverse order: the state dir goes last, once chrome and the server have exited
+const cleanups = [() => removeTempDir(STATE_DIR)];
 async function cleanup() {
 	for (const fn of cleanups.reverse()) {
 		try {
@@ -49,7 +50,7 @@ async function cleanup() {
 		}
 	}
 }
-process.on("SIGINT", () => cleanup().then(() => process.exit(130)));
+onSignal(cleanup);
 
 function startServer() {
 	sh("tmux", ["-L", SOCKET, "kill-server"]);
@@ -66,7 +67,7 @@ function startServer() {
 	let out = "";
 	proc.stdout.on("data", (d) => (out += d));
 	proc.stderr.on("data", (d) => (out += d));
-	cleanups.push(() => proc.kill());
+	cleanups.push(() => killAndWait(proc));
 	return { log: () => out };
 }
 
@@ -121,7 +122,7 @@ async function startChrome() {
 	);
 	let err = "";
 	proc.stderr.on("data", (d) => (err += d));
-	cleanups.push(() => proc.kill());
+	cleanups.push(() => killAndWait(proc));
 	for (let i = 0; i < 60; i++) {
 		await wait(250);
 		try {

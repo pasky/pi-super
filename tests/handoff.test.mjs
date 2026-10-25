@@ -7,16 +7,13 @@
  */
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { PasskeyStore } from "../dist/server/webauthn.js";
+import { removeTempDirs, tempDir } from "./lib/tmp.mjs";
 
-const dirs = [];
-after(() => {
-	for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
+after(removeTempDirs);
 
 /**
  * A store with one enrolled passkey and one live browser session, without going through a
@@ -24,8 +21,7 @@ after(() => {
  * has just verified, so most tests want a fresh one.
  */
 function storeWithCredential({ id = "cred-1", age = 0 } = {}) {
-	const dir = mkdtempSync(join(tmpdir(), "pi-super-handoff-"));
-	dirs.push(dir);
+	const dir = tempDir("pi-super-handoff-");
 	writeFileSync(
 		join(dir, "passkeys.json"),
 		JSON.stringify({
