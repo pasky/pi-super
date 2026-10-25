@@ -13,11 +13,13 @@ export interface VoiceConfig {
 }
 
 const CODEX_BASE = process.env.PI_SUPER_CODEX_BASE ?? "https://chatgpt.com/backend-api/codex";
-// `gpt-live-1-codex` is the only model the Codex realtime allowlist accepts (probed 2026-09:
-// the old `gpt-live-1-boulder-alpha` codename, the public API's `gpt-live-1`, and every
-// mini/1.1/2 guess are rejected with "session.model is not allowed" before SDP parsing).
-// It is also what the open-source codex repo hardcodes. Re-probe before assuming a newer one.
-const CODEX_MODEL = process.env.PI_SUPER_VOICE_MODEL ?? "gpt-live-1-codex";
+// `gpt-live-1.1-codex` is what Codex switched its voice model to (2026-10-25). The name can't
+// be verified from here: since 2026-10 the endpoint no longer enforces an allowlist (a made-up
+// `bogus-model-xyz` negotiates and holds a full delegating call), and no event names the model
+// that actually serves the call. In 2026-09 it rejected everything but `gpt-live-1-codex`
+// with "session.model is not allowed". The open-source codex repo still defaults to
+// `gpt-live-1-codex`, so the new name comes from the closed Codex app.
+const CODEX_MODEL = process.env.PI_SUPER_VOICE_MODEL ?? "gpt-live-1.1-codex";
 const OPENAI_MODEL = process.env.PI_SUPER_VOICE_MODEL ?? "gpt-realtime-2.1-mini";
 
 // The voice sets must not be mixed: asking a gpt-live (V3) session for a V2 voice such as
