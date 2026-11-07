@@ -8,11 +8,9 @@ import {
 	verifyAuthenticationResponse,
 	verifyRegistrationResponse,
 } from "@simplewebauthn/server";
-import { parseCookies } from "./auth.js";
+import { CHALLENGE_COOKIE, parseCookies, SESSION_COOKIE } from "./auth.js";
 
-export const SESSION_COOKIE = "pi_super_sid";
-/** ties a browser to the one ceremony it started, so nobody else can consume it */
-export const CHALLENGE_COOKIE = "pi_super_chal";
+export { CHALLENGE_COOKIE, SESSION_COOKIE };
 const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 /** login options are mintable by anyone who can reach us; bound the memory they cost */

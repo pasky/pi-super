@@ -3,7 +3,22 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
 
-export const COOKIE_NAME = "pi_super";
+export let COOKIE_NAME = "pi_super";
+export let SESSION_COOKIE = "pi_super_sid";
+/** ties a browser to the one ceremony it started, so nobody else can consume it */
+export let CHALLENGE_COOKIE = "pi_super_chal";
+
+/**
+ * Cookies are scoped to a host, not to a port. A second instance on the same host (simple
+ * mode, docs/simple.md) would otherwise overwrite the first one's cookies in any browser
+ * that opens both — and be sent the other's credential on every request. Call once, before
+ * serving.
+ */
+export function scopeCookies(suffix: string): void {
+	COOKIE_NAME = `pi_super${suffix}`;
+	SESSION_COOKIE = `pi_super_sid${suffix}`;
+	CHALLENGE_COOKIE = `pi_super_chal${suffix}`;
+}
 
 export function ensureToken(stateDir: string, reset = false): string {
 	mkdirSync(stateDir, { recursive: true, mode: 0o700 });

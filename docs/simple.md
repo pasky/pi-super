@@ -45,15 +45,21 @@ So it is the same binary and the same codebase with a mode flag, not a fork:
 ## Defaults that make a second instance safe to run next to the first
 
 * **port** 8723 (8722 stays the main instance's).
-* **state dir** `~/.pi/super/simple/<path-with-slashes-as-dashes>/` — own token, passkeys,
-  meta sessions, prompt log.
-* **its own tmux server**: `tmux -L super-<dirname>`, with a session named after the
+* **state dir** `~/.pi/super/simple/<dirname>-<hash>/` — own token, passkeys, meta
+  sessions, prompt log. The hash is of the absolute path: `~/a/work` and `~/b/work` must
+  not share a credential or a conversation.
+* **cookies** named `pi_super_<hash>` etc. Cookies are scoped to a host, not a port, so
+  without this a browser that opens both instances on one host would have each overwrite
+  the other's login (and send the full instance's token to the simple one).
+* **its own tmux server**: `tmux -L super-<dirname>-<hash>`, with a session named after the
   directory, created (and the tmux server started) by pi-super itself. The meta agent's
   tmux tools only ever see that server, so grandma's super cannot read or type into the
   main tmux — and the main super is not distracted by grandma's windows. To look over its
-  shoulder: `tmux -L super-<dirname> attach`.
+  shoulder: `tmux -L super-<dirname>-<hash> attach` (`tmux -L` names are in
+  `/tmp/tmux-$UID/`).
 
-All three can be overridden with the usual `-p`, `--state-dir`, `-S/-L`, `-s`.
+Port, state dir and tmux can be overridden with the usual `-p`, `--state-dir`, `-S/-L`,
+`-s`.
 
 ## The transcript, and why super's text replies are not in it
 
@@ -62,6 +68,15 @@ agent's `user` items are what she said. `speak` items are what super said out lo
 two are the conversation. super's ordinary text replies are written for a developer reading
 the full app's chat ("opened window @3, sent the task"); here they would be noise, so the
 simple meta prompt tells super that `speak` is the only thing she sees *and* hears.
+
+Both survive a restart: the transcript is rebuilt from super's session file, `speak` calls
+included. Two system notes are shown too, retold in plain words, because they are about
+her: a request that a restart cut off before it was answered ("please ask me again"), and
+super itself falling over. Everything else in the system channel stays hidden.
+
+An open page has no terminal socket, whose pong is how the full app notices a redeploy; it
+pings the chat socket instead, every five minutes and whenever it comes back to the
+foreground, and reloads itself — but never during a call.
 
 ## Running it
 

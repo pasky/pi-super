@@ -22,6 +22,8 @@ const T = {
 	working: "Working on it…",
 	failed: "That didn't work. Tap the button to try again.",
 	hint: "Hello! Tap the green button below and tell me what you need.",
+	unanswered: (text: string) => `I didn't get to finish this — please ask me again:\n“${text}”`,
+	broken: "Something went wrong on my side. Please ask me again.",
 };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -38,9 +40,21 @@ hint.textContent = T.hint;
  * Only what was said: her request and super's spoken answer. Tool calls and system notes are
  * meaningless to her, and super's written replies are notes to itself here — the simple
  * prompt tells it that `speak` is the only thing she sees.
+ *
+ * Two system notes are the exception, because they are about *her*: a request that a
+ * restart left unanswered (the server shows it once and then forgets it), and super
+ * falling over. Both get told in her words.
  */
-const shown = (item: ChatItem): boolean => item.kind === "user" || item.kind === "speak";
-const meta = createMeta(convo, { show: shown, speakPrefix: "" });
+const UNANSWERED = /^unanswered since [^\n]*\n([\s\S]*)$/;
+const BROKEN = /^meta agent (exited|failed to start)/;
+function systemText(item: ChatItem): string | undefined {
+	if (item.kind !== "system") return undefined;
+	const lost = UNANSWERED.exec(item.text ?? "");
+	if (lost) return T.unanswered(lost[1] ?? "");
+	return BROKEN.test(item.text ?? "") ? T.broken : undefined;
+}
+const shown = (item: ChatItem): boolean => item.kind === "user" || item.kind === "speak" || systemText(item) !== undefined;
+const meta = createMeta(convo, { show: shown, speakPrefix: "", text: (item) => systemText(item) ?? item.text ?? "" });
 const voice = createVoice(meta);
 
 let busy = false;

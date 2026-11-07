@@ -38,6 +38,8 @@ export interface MetaViewOptions {
 	show?: (item: ChatItem) => boolean;
 	/** prefix of spoken items (default 🔊) */
 	speakPrefix?: string;
+	/** what a non-tool item says on screen (default: its text) */
+	text?: (item: ChatItem) => string;
 }
 
 export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): MetaApi {
@@ -114,7 +116,7 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 		} else if (item.kind === "speak") {
 			linkify(node, `${speakPrefix}${item.text ?? ""}`);
 		} else {
-			linkify(node, item.text ?? "");
+			linkify(node, view.text ? view.text(item) : (item.text ?? ""));
 		}
 		if (stick) container.scrollTop = container.scrollHeight;
 	}
@@ -136,6 +138,9 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 					container.replaceChildren();
 					for (const item of msg.transcript as ChatItem[]) render(item);
 					api.onState?.(msg.state as MetaState);
+					if (typeof msg.build === "string" && msg.build) api.onBuild?.(msg.build);
+					break;
+				case "pong":
 					if (typeof msg.build === "string" && msg.build) api.onBuild?.(msg.build);
 					break;
 				case "item":
@@ -162,12 +167,21 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 		ws.onerror = () => ws?.close();
 	}
 
+	/** Ask which build the server has; only a page that set onBuild cares (and pays). */
+	function ping(): void {
+		if (api.onBuild && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: "ping" }));
+	}
+	setInterval(ping, 5 * 60_000);
+
 	document.addEventListener("visibilitychange", () => {
 		if (document.hidden) {
 			// A phone put in a pocket must stop being the target even if no other client has
 			// been clicked since. This presence hint is intentionally not queued.
 			if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: "inactive" }));
-		} else markActive(true);
+		} else {
+			markActive(true);
+			ping();
+		}
 	});
 	window.addEventListener("focus", () => markActive(true));
 	window.addEventListener("pointerdown", () => markActive(), { passive: true });

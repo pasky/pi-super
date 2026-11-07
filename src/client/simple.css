@@ -73,6 +73,13 @@ body {
 	border-bottom-left-radius: 4px;
 }
 
+.chat.system {
+	color: var(--dim);
+	font-size: 0.85em;
+	text-align: center;
+	max-width: none;
+}
+
 .chat a {
 	color: var(--me-edge);
 }

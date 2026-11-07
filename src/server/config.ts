@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -199,9 +200,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		// default to the full one's: not the port, not the token (that is a shell), and not
 		// the tmux server its super is let loose on.
 		const slug = simpleSlug(cfg.simpleProject);
+		const id = simpleId(cfg.simpleProject);
 		if (!explicit.port) cfg.port = 8723;
-		if (!explicit.stateDir) cfg.stateDir = join(cfg.stateDir, "simple", cfg.simpleProject.replace(/[/\\]/g, "-"));
-		if (!explicit.socket) cfg.socketArgs = ["-L", `super-${slug}`];
+		if (!explicit.stateDir) cfg.stateDir = join(cfg.stateDir, "simple", `${slug}-${id}`);
+		if (!explicit.socket) cfg.socketArgs = ["-L", `super-${slug}-${id}`];
 		if (!explicit.session) cfg.baseSession = slug;
 	}
 	if (!Number.isFinite(cfg.port) || cfg.port <= 0 || cfg.port > 65535) throw new Error("invalid --port");
@@ -211,6 +213,14 @@ export function parseArgs(argv: string[]): ParsedArgs {
 /** A project dir as a tmux-safe name: tmux treats `.` and `:` in targets specially. */
 export function simpleSlug(project: string): string {
 	return basename(project).replace(/[^\w-]+/g, "_") || "simple";
+}
+
+/**
+ * The name alone is lossy (~/a/work and ~/b/work), and two projects sharing a state dir or a
+ * tmux server would share a credential and a conversation. The path's hash is not.
+ */
+export function simpleId(project: string): string {
+	return createHash("sha256").update(project).digest("hex").slice(0, 8);
 }
 
 export function helpText(): string {

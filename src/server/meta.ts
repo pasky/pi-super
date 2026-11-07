@@ -296,7 +296,10 @@ export class MetaAgent extends EventEmitter {
 					if (!line.trim()) continue;
 					const ev = JSON.parse(line) as {
 						type?: string;
-						message?: { role?: string; content?: string | Array<{ type: string; text?: string }> };
+						message?: {
+							role?: string;
+							content?: string | Array<{ type: string; text?: string; name?: string; arguments?: { message?: unknown; kind?: unknown } }>;
+						};
 					};
 					if (ev.type !== "message") continue;
 					const role = ev.message?.role;
@@ -311,9 +314,18 @@ export class MetaAgent extends EventEmitter {
 									.map((c) => c.text)
 									.join("\n")
 					).trim();
-					if (!text || text.startsWith(INTERNAL_PROMPT)) continue;
-					if (role === "user") items.push({ kind: "user", id: ++this.nextId, text });
-					else items.push({ kind: "assistant", id: ++this.nextId, text, done: true });
+					if (text.startsWith(INTERNAL_PROMPT)) continue;
+					if (text && role === "user") items.push({ kind: "user", id: ++this.nextId, text });
+					else if (text) items.push({ kind: "assistant", id: ++this.nextId, text, done: true });
+					// What super said out loud is half the conversation, and in simple mode the only
+					// half of super's side that is on screen: a restart must not erase it.
+					if (role !== "assistant" || typeof content === "string") continue;
+					for (const c of content) {
+						if (c.type !== "toolCall" || c.name !== "speak" || typeof c.arguments?.message !== "string") continue;
+						const kind = c.arguments.kind;
+						const speech = kind === "ack" || kind === "final" ? kind : "status";
+						items.push({ kind: "speak", id: ++this.nextId, text: c.arguments.message, speech });
+					}
 				} catch {
 					// one malformed line must not cost the whole transcript
 				}

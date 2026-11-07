@@ -13,6 +13,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { WebSocket } from "ws";
+import { simpleId } from "../dist/server/config.js";
 import { killAndWait, onSignal, removeTempDir, tempDir } from "./lib/tmp.mjs";
 
 const KEEP = process.argv.includes("--keep");
@@ -27,7 +28,7 @@ const STATE_DIR = tempDir("pi-super-simple-", { keep: KEEP });
 const PROJECT = join(STATE_DIR, `grandma-${basename(STATE_DIR).slice(-6)}`);
 mkdirSync(PROJECT);
 // what the server derives on its own: proving it did is part of the test
-const SOCKET = `super-${basename(PROJECT)}`;
+const SOCKET = `super-${basename(PROJECT)}-${simpleId(PROJECT)}`;
 
 const log = (...a) => console.log("·", ...a);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -57,9 +58,14 @@ const say = (ev) => process.stdout.write(JSON.stringify(ev) + "\\n");
 process.stdin.on("data", (chunk) => {
 	buf += chunk;
 	if (!buf.includes("\\n")) return;
+	const internal = buf.includes('"[pi-super]');
+	const prompt = buf.includes('"type":"prompt"');
 	buf = "";
+	if (!prompt) return; // new_session and friends: nothing to say
 	n++;
 	say({ type: "agent_start" });
+	// the resume nudge: nothing to report
+	if (internal) return say({ type: "agent_settled" });
 	say({ type: "tool_execution_start", toolCallId: "a" + n, toolName: "speak", args: { message: "Of course, one moment.", kind: "ack" } });
 	say({ type: "tool_execution_end", toolCallId: "a" + n, toolName: "speak", result: { content: [] } });
 	say({ type: "tool_execution_start", toolCallId: "w" + n, toolName: "tmux_windows", args: {} });
@@ -72,6 +78,33 @@ process.stdin.on("data", (chunk) => {
 setInterval(() => {}, 1000);
 `,
 );
+// A conversation from before a restart: super's spoken words must come back with it, and a
+// request the restart cut off must be put in front of her again.
+mkdirSync(join(STATE_DIR, "meta-sessions"));
+writeFileSync(
+	join(STATE_DIR, "meta-sessions", "earlier.jsonl"),
+	[
+		{ type: "session", id: "earlier" },
+		{ type: "message", message: { role: "user", content: [{ type: "text", text: "Remind me to water the plants." }] } },
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "text", text: "Opened window @3." },
+					{ type: "toolCall", id: "t1", name: "speak", arguments: { message: "I'll remind you at six.", kind: "final" } },
+				],
+			},
+		},
+	]
+		.map((l) => JSON.stringify(l))
+		.join("\n") + "\n",
+);
+writeFileSync(
+	join(STATE_DIR, "prompts.jsonl"),
+	`${JSON.stringify({ id: "lost-1", at: Date.now() - 60_000, source: "voice", text: "When is the doctor tomorrow?" })}\n`,
+);
+
 const shim = join(STATE_DIR, "pi");
 writeFileSync(shim, `#!/bin/sh\nexec ${process.execPath} ${fakePi} "$@"\n`, { mode: 0o755 });
 
@@ -196,10 +229,11 @@ async function main() {
 
 	await c.send("Page.navigate", { url: `http://127.0.0.1:${PORT}/?token=${token}&debug=1` });
 	await wait(2500);
-	await c.shot("simple-01-empty");
-	const empty = await c.evaluate(`(() => {
+	await c.shot("simple-01-resumed");
+	const first = await c.evaluate(`(() => {
     const b = document.getElementById("btn-talk").getBoundingClientRect();
     return {
+      bubbles: [...document.querySelectorAll("#convo .chat")].map((n) => n.className + ": " + n.textContent),
       hint: !document.getElementById("hint").hidden,
       status: document.getElementById("status").textContent,
       talk: { w: b.width, h: b.height, bottom: b.bottom },
@@ -234,6 +268,12 @@ async function main() {
 	log("after tap:", JSON.stringify(tapped));
 	await c.evaluate(`window.piSuper.voice.stop({ clearError: true }); 1`);
 
+	// a fresh conversation (what /new does in the full app) greets her instead
+	await c.evaluate(`window.piSuper.meta.newSession(); 1`);
+	await wait(1000);
+	await c.shot("simple-04-fresh");
+	const fresh = await c.evaluate(`({ bubbles: document.querySelectorAll("#convo .chat").length, hint: !document.getElementById("hint").hidden })`);
+
 	const started = JSON.parse(readFileSync(join(STATE_DIR, "pi-started.json"), "utf8"));
 	const promptArg = started.argv[started.argv.indexOf("--append-system-prompt") + 1] ?? "";
 
@@ -246,24 +286,35 @@ async function main() {
 		["voice config stays open", voiceConfig === 200],
 		["no terminal socket", termWs === 404],
 		["the meta socket works", metaWs === 101],
-		["no terminal chrome on the page", empty.chrome.length === 0],
-		["an empty conversation says hello", empty.hint],
-		["the talk button is big and on screen", empty.talk.w >= 150 && empty.talk.h >= 150 && empty.talk.bottom <= DEVICE.height],
-		["quiet only appears on a call", empty.hush],
+		["no terminal chrome on the page", first.chrome.length === 0],
+		[
+			"a restart keeps what was said, and retells what it cut off",
+			JSON.stringify(first.bubbles) ===
+				JSON.stringify([
+					"chat user: Remind me to water the plants.",
+					"chat speak final: I'll remind you at six.",
+					"chat system: I didn't get to finish this — please ask me again:\n“When is the doctor tomorrow?”",
+				]),
+		],
+		["a conversation has no hello over it", !first.hint],
+		["the talk button is big and on screen", first.talk.w >= 150 && first.talk.h >= 150 && first.talk.bottom <= DEVICE.height],
+		["quiet only appears on a call", first.hush],
 		[
 			"the conversation is the request and super's spoken words, nothing else",
-			convo.bubbles.length === 3 &&
-				convo.bubbles[0] === "chat user: Please write a letter to Anna for her birthday." &&
-				convo.bubbles[1] === "chat speak ack: Of course, one moment." &&
-				convo.bubbles[2] === "chat speak final: The letter to Anna is ready. Shall I read it to you?",
+			JSON.stringify(convo.bubbles.slice(3)) ===
+				JSON.stringify([
+					"chat user: Please write a letter to Anna for her birthday.",
+					"chat speak ack: Of course, one moment.",
+					"chat speak final: The letter to Anna is ready. Shall I read it to you?",
+				]),
 		],
-		["the hello makes way for the conversation", !convo.hint],
 		[
 			"a tap dials, and the button says what it will do next",
 			tapped.state !== "idle" &&
 				tapped.cls === tapped.state &&
 				(tapped.state === "error" ? tapped.label === "Try again" && /didn't work/.test(tapped.status) : tapped.label === "Hang up"),
 		],
+		["an empty conversation says hello", fresh.bubbles === 0 && fresh.hint],
 		["super runs in the project", started.cwd === PROJECT && started.project === PROJECT],
 		["super gets the simple prompt", promptArg.endsWith("simple-meta-prompt.md")],
 	];
@@ -272,7 +323,7 @@ async function main() {
 		console.log(`${ok ? "PASS" : "FAIL"}  ${name}`);
 		if (!ok) failed++;
 	}
-	if (failed) log("details:", JSON.stringify({ closed, termWs, metaWs, empty, started, tmux: tmuxSession.stdout + tmuxSession.stderr }));
+	if (failed) log("details:", JSON.stringify({ closed, termWs, metaWs, first, started, tmux: tmuxSession.stdout + tmuxSession.stderr }));
 	if (!KEEP) await cleanup();
 	else log(`kept: http://127.0.0.1:${PORT}/?token=${token}`);
 	process.exit(failed === 0 ? 0 : 1);

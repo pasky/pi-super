@@ -301,8 +301,13 @@ test("a simple instance shares nothing with the full one unless told to", () => 
 		assert.ok(simple.stateDir.startsWith(`${full.stateDir}/simple/`), simple.stateDir);
 		assert.notEqual(simple.stateDir, full.stateDir);
 		// its super must not see (or type into) the full instance's tmux
-		assert.deepEqual(simple.socketArgs, ["-L", "super-My_Grandma_v2"]);
+		assert.equal(simple.socketArgs[0], "-L");
+		assert.match(simple.socketArgs[1], /^super-My_Grandma_v2-[0-9a-f]{8}$/);
 		assert.equal(simple.baseSession, "My_Grandma_v2");
+		// nor share a credential or a conversation with another project of the same name
+		const twin = parseArgs(["--simple", "/home/y/My Grandma.v2"]);
+		assert.notEqual(twin.stateDir, simple.stateDir);
+		assert.notDeepEqual(twin.socketArgs, simple.socketArgs);
 
 		const pinned = parseArgs(["--simple", "/p", "-p", "9001", "--state-dir", "/s", "-S", "/sock", "-s", "work"]);
 		assert.deepEqual([pinned.port, pinned.stateDir, pinned.socketArgs, pinned.baseSession], [9001, "/s", ["-S", "/sock"], "work"]);

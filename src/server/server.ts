@@ -2,8 +2,8 @@ import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { COOKIE_NAME, isAuthed, isSecureRequest, originAllowed, requestToken, tokenEquals } from "./auth.js";
-import type { Config } from "./config.js";
+import { COOKIE_NAME, isAuthed, isSecureRequest, originAllowed, requestToken, scopeCookies, tokenEquals } from "./auth.js";
+import { type Config, simpleId } from "./config.js";
 import { buildVocabulary, dictationInstructions } from "./dictation.js";
 import { readPeek } from "./files.js";
 import { type ChatItem, MetaAgent } from "./meta.js";
@@ -74,6 +74,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	const simple = cfg.simpleProject !== undefined;
 	/** the page this instance is: the full app, or simple mode's voice-only chat */
 	const entry = simple ? "simple.html" : "index.html";
+	if (cfg.simpleProject) scopeCookies(`_${simpleId(cfg.simpleProject)}`);
 	const meta = new MetaAgent({
 		metaDir: cfg.metaDir,
 		socketArgs: cfg.socketArgs,
@@ -217,6 +218,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		for (const p of pending) {
 			const when = new Date(p.at).toLocaleString();
 			log(`meta: unanswered prompt from ${when} (${p.source}): ${preview(p.text)}`);
+			// simple.ts recognises this shape (first line, then the prompt) to retell it plainly
 			meta.note(`unanswered since ${when} (${p.source}) — resend if it still matters:\n${p.text}`);
 		}
 		// The note lives in a transcript that dies with this process, so it is not "delivered"
@@ -682,7 +684,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		}
 		res.writeHead(200, {
 			"content-type": MIME[extname(file)] ?? "application/octet-stream",
-			"cache-control": file.endsWith("index.html") ? "no-store" : "max-age=300",
+			// a page names its hashed bundles, which the next build deletes
+			"cache-control": file.endsWith(".html") ? "no-store" : "max-age=300",
 			...SECURITY_HEADERS,
 		});
 		createReadStream(file).pipe(res);
@@ -980,6 +983,11 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					}
 					case "abort":
 						meta.abort();
+						break;
+					// the simple app has no terminal socket, whose pong is how a page notices a
+					// client-only redeploy
+					case "ping":
+						send({ t: "pong", build: clientBuild() });
 						break;
 					case "newSession":
 						meta.newSession();
