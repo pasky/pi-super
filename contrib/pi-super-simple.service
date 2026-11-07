@@ -1,0 +1,18 @@
+[Unit]
+Description=pi-super simple mode — voice-only super for one project (docs/simple.md)
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/hai/pi-super
+# The project super lives in. Edit this line (or override with `systemctl --user edit`).
+Environment=PI_SUPER_SIMPLE_PROJECT=%h/grandma
+ExecStart=/bin/bash -lc 'exec node dist/server/index.js --simple "$PI_SUPER_SIMPLE_PROJECT"'
+# Simple mode starts its own tmux server, which therefore lives in this unit's cgroup. The
+# default KillMode would take it down with every restart — and with it every agent super
+# had at work. pi-super stops its meta agent itself on SIGTERM.
+KillMode=process
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,86 @@
+# Simple mode — a voice-only super for one project
+
+A grandma-friendly front end to the same machinery: a separate pi-super *instance*,
+started with `--simple <dir>`, that offers nothing but a conversation.
+
+```sh
+pi-super --simple ~/babicka          # → http://127.0.0.1:8723/?token=…
+```
+
+## What the user gets
+
+* One screen: the conversation in large type, one big button. Tap it to call, tap it again
+  to hang up; while the call is up a second button stops super talking. Nothing else — no
+  window tabs, terminal, reader, composer, key ribbon, drawer, image paste or file peek.
+* Voice is the only input. The transcript shows what she asked and what super answered
+  (the meta agent's `user` and `speak` items, which survive reloads and restarts), plus a
+  transient caption of what the call just heard, so she can see she was understood. Tool
+  chatter and system lines are not shown; "working on it…" is.
+* Everything happens in one fixed directory. super keeps its usual job — it routes work to
+  `pi` sessions in tmux windows and reports back — but all of them run in that directory.
+
+## Why an instance and not a route
+
+The obvious alternative is a `/simple` page served by the main pi-super. It does not work,
+for two reasons that are not about code sharing:
+
+1. **The conversation is the product.** One pi-super process owns exactly one meta agent,
+   with one session history. Grandma's super must not be pasky's super: different memory,
+   different prompt, different scope. Two meta agents in one process would mean threading
+   an agent id through every websocket message, the prompt log, the resume logic and the
+   watchdog — for no benefit over a second process.
+2. **Credentials are per instance.** The main instance's token/passkey is a shell. The
+   simple instance gets its own state dir and so its own token, passkeys and meta-session
+   store; grandma's phone never holds anything that opens a terminal.
+
+So it is the same binary and the same codebase with a mode flag, not a fork:
+
+| piece | shared | simple-mode specific |
+|---|---|---|
+| server | `server.ts`, `meta.ts`, `voice.ts`, auth, passkeys, prompt log | routes for terminal/capture/files/upload/dictation answer 404; serves `simple.html` |
+| meta agent | `MetaAgent`, `super-meta.ts`, watchdog, resume | `simple-meta-prompt.md`; `cwd` = the project; `tmux_open` defaults into it; no `client_show` |
+| voice | `voice.ts` (codex/openai/local), offer proxy, Android wrapper | `simple-voice-prompt.md` |
+| client | `meta.ts` (chat socket), `voice.ts`, `auth.ts` (lock screen) | `simple.html` + `simple.ts` + `simple.css` — a second Vite entry |
+
+## Defaults that make a second instance safe to run next to the first
+
+* **port** 8723 (8722 stays the main instance's).
+* **state dir** `~/.pi/super/simple/<path-with-slashes-as-dashes>/` — own token, passkeys,
+  meta sessions, prompt log.
+* **its own tmux server**: `tmux -L super-<dirname>`, with a session named after the
+  directory, created (and the tmux server started) by pi-super itself. The meta agent's
+  tmux tools only ever see that server, so grandma's super cannot read or type into the
+  main tmux — and the main super is not distracted by grandma's windows. To look over its
+  shoulder: `tmux -L super-<dirname> attach`.
+
+All three can be overridden with the usual `-p`, `--state-dir`, `-S/-L`, `-s`.
+
+## The transcript, and why super's text replies are not in it
+
+With gpt-live, a delegation carries the user's own words almost verbatim, so the meta
+agent's `user` items are what she said. `speak` items are what super said out loud. Those
+two are the conversation. super's ordinary text replies are written for a developer reading
+the full app's chat ("opened window @3, sent the task"); here they would be noise, so the
+simple meta prompt tells super that `speak` is the only thing she sees *and* hears.
+
+## Running it
+
+* `contrib/pi-super-simple.service` is the systemd user unit. It sets `KillMode=process`,
+  because the instance starts its own tmux server inside the unit's cgroup and the default
+  would kill every agent at work on each restart. The post-commit hook restarts it along
+  with `pi-super.service`.
+* The phone opens the printed URL once (the token becomes a cookie), then "Add to home
+  screen". The simple app has no passkey enrolment button, so it is token-only unless a
+  passkey was enrolled some other way (the lock screen itself does work).
+* The Android wrapper only needs a URL, so pointing it at the simple instance should give
+  the call the same real-phone-call treatment — not yet tried on a device.
+* `npm run test:simple` runs it end to end with a fake meta agent and writes
+  `/tmp/pi-super-shots/simple-*.png`.
+
+## What it is not
+
+* Not a sandbox. The agents run as the same Unix user with the same tools; the scoping is
+  about attention and credentials, not containment. For containment, run the instance as
+  a separate user.
+* Not a different agent. If super's behaviour needs to change for everyone, it changes in
+  `meta.ts`/`super-meta.ts`; the simple prompts only change tone and scope.

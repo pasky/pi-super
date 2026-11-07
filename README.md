@@ -82,6 +82,14 @@ YMMV, but pi-super is best combined with [**pi-side-agents**](https://github.com
 parallel work on multiple prompts in the same project using tmux windows (and
 worktrees, handled transparently behind the scenes).
 
+## Simple mode: super for someone who just wants to talk
+
+`pi-super --simple ~/grandma` starts a second, separate instance that is nothing but a
+conversation: one big button to call, the conversation in large type, no terminal, no
+windows, no typing. Its super works in that one directory only, with its own token, its
+own memory and its own tmux server, so it can run next to your own pi-super without either
+seeing the other. See [docs/simple.md](docs/simple.md).
+
 ## Quick start
 
 (Honestly, just point your `pi` at this repo and ask it to walk you through a secure setup.)
@@ -112,6 +120,7 @@ Options:
       --meta-inherit-extensions   Load your global pi packages into the meta agent too
       --reset-token       Roll the access token
       --url               Print the access URL and exit
+      --simple <dir>      Simple mode: voice-only chat, super confined to <dir>
 ```
 
 The meta agent runs without your global pi extensions, except those listed in
@@ -235,6 +244,7 @@ npm run typecheck
 node tests/smoke.mjs http://127.0.0.1:8799 "$(cat ~/.pi/super/token)"   # e2e against live tmux
 npm run test:voice     # unattended voice call: fake mic + headless Chrome + recorded reply
 npm run test:mobile    # Pixel-metrics screenshots + layout checks -> /tmp/pi-super-shots/
+npm run test:simple    # simple mode: routes closed, own tmux, the one-button page -> same dir
 npm run test:passkey   # full WebAuthn flow via Chrome's virtual authenticator
 npm run build:android  # the Android wrapper's debug APK (needs an Android SDK)
 node tests/android-call.mjs   # the wrapper on a headless emulator: telecom + fgs checks

@@ -71,9 +71,13 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		if (passkeyRequired() && !cfg.allowToken) return { ok: false, reason: "passkey-required" };
 		return { ok: true, via: "token" };
 	}
+	const simple = cfg.simpleProject !== undefined;
+	/** the page this instance is: the full app, or simple mode's voice-only chat */
+	const entry = simple ? "simple.html" : "index.html";
 	const meta = new MetaAgent({
 		metaDir: cfg.metaDir,
 		socketArgs: cfg.socketArgs,
+		...(simple ? { cwd: cfg.simpleProject, project: cfg.simpleProject, promptFile: "simple-meta-prompt.md" } : {}),
 		model: cfg.metaModel,
 		piBin: cfg.piBin,
 		inheritExtensions: cfg.metaInheritExtensions,
@@ -512,7 +516,14 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	}
 
 	async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-		switch (`${req.method} ${url.pathname}`) {
+		const route = `${req.method} ${url.pathname}`;
+		// Simple mode is a conversation and nothing else. Its credential must not quietly be
+		// a terminal, a pane reader, a file browser and an upload slot as well.
+		if (simple && (!SIMPLE_API.has(route) || url.searchParams.get("mode") === "dictation")) {
+			sendJson(res, 404, { error: "not found" });
+			return;
+		}
+		switch (route) {
 			case "GET /api/state": {
 				const sessions = (await tmux.listSessions()).filter((s) => !s.name.startsWith(SESSION_PREFIX));
 				const base = await resolveBase(url.searchParams.get("session"));
@@ -584,7 +595,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				const instructions =
 					url.searchParams.get("mode") === "dictation"
 						? dictationInstructions(cfg.metaDir, await screenVocabulary(url))
-						: voiceInstructions(cfg.metaDir, meta.conversationTurns);
+						: voiceInstructions(cfg.metaDir, meta.conversationTurns, simple ? "simple-voice-prompt.md" : undefined);
 				const result = await negotiateOffer(voice, sdp, instructions);
 				if (!result.ok) {
 					sendJson(res, result.status >= 400 ? result.status : 502, { error: result.error });
@@ -627,7 +638,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	 */
 	function clientBuild(): string {
 		try {
-			return readFileSync(join(cfg.clientDir, "index.html"), "utf8").match(/assets\/index-[\w-]+\.js/)?.[0] ?? "";
+			const name = entry.replace(/\.html$/, "");
+			return readFileSync(join(cfg.clientDir, entry), "utf8").match(new RegExp(`assets/${name}-[\\w-]+\\.js`))?.[0] ?? "";
 		} catch {
 			return "";
 		}
@@ -658,7 +670,11 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			res.writeHead(403).end("forbidden");
 			return;
 		}
-		if (!existsSync(file) || statSync(file).isDirectory()) file = join(cfg.clientDir, "index.html");
+		// each instance has one page; the other one would only fail against the wrong server
+		const otherPage = simple ? "index.html" : "simple.html";
+		if (!existsSync(file) || statSync(file).isDirectory() || file === join(cfg.clientDir, otherPage)) {
+			file = join(cfg.clientDir, entry);
+		}
 		if (!existsSync(file)) {
 			res.writeHead(500, { "content-type": "text/plain" });
 			res.end("client build missing — run `npm run build`\n");
@@ -709,7 +725,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			});
 			return;
 		}
-		if (url.pathname !== "/ws") {
+		if (url.pathname !== "/ws" || simple) {
 			socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
 			socket.destroy();
 			return;
@@ -919,7 +935,9 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		const send = (msg: unknown) => {
 			if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
 		};
-		send({ t: "init", transcript: meta.transcript, state: meta.state });
+		// build: the simple app has no terminal socket, whose hello is how the full one learns
+		// it is running a stale bundle
+		send({ t: "init", transcript: meta.transcript, state: meta.state, build: clientBuild() });
 		// the recovered prompts have now reached a screen; stop carrying them
 		if (unread.length > 0) {
 			prompts.answered(unread);
@@ -1009,6 +1027,9 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	};
 }
 
+/** All simple mode's app needs; every other API route is closed in that mode. */
+const SIMPLE_API = new Set(["GET /api/voice/config", "POST /api/voice/offer"]);
+
 /** One grep-friendly line: newlines folded, tail cut. */
 function preview(text: string, max = 80): string {
 	const flat = text.replace(/\s+/g, " ").trim();
@@ -1016,10 +1037,10 @@ function preview(text: string, max = 80): string {
 }
 
 /** Instructions handed to the realtime voice model (server-side, not client-editable). */
-export function voiceInstructions(metaDir: string, priorTurns: number): string {
+export function voiceInstructions(metaDir: string, priorTurns: number, promptFile = "voice-prompt.md"): string {
 	let base: string;
 	try {
-		base = readFileSync(join(metaDir, "voice-prompt.md"), "utf8");
+		base = readFileSync(join(metaDir, promptFile), "utf8");
 	} catch {
 		base = "You are the voice of super. Delegate anything substantive to the client and keep replies short and spoken.";
 	}

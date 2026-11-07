@@ -40,6 +40,7 @@
     "test:android": "npm run build:android && node tests/android-call.mjs",
     "test:mobile": "npm run build && node tests/mobile-shots.mjs",
     "test:voice": "npm run build && node tests/voice-e2e.mjs",
+    "test:simple": "npm run build && node tests/simple-mode.mjs",
     "test": "npm run build:server && node --test tests/*.test.mjs",
     "dev": "npm run build && node dist/server/index.js",
     "start": "node dist/server/index.js",

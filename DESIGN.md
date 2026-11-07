@@ -152,6 +152,13 @@ shell. So pi-super supports WebAuthn:
 Tested by `tests/passkey-e2e.mjs` with Chrome's CDP virtual authenticator: real ceremonies,
 real signatures, and the load-bearing assertion that the token stops working afterwards.
 
+### 3c. Simple mode
+
+A second face for the same machinery: `--simple <dir>` runs a separate instance whose app
+is a voice-only conversation and whose super is confined to one directory, on its own
+port, state dir and tmux server. Separate *process*, not a route, because one process owns
+one meta agent and one credential — see [docs/simple.md](docs/simple.md).
+
 ### 4. Security
 
 Terminal access == shell access. Defaults: bind `127.0.0.1`, mandatory 256-bit bearer

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync, statSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,6 +72,19 @@ async function main(): Promise<void> {
 		process.stderr.write("pi-super: cannot talk to tmux — is a tmux server running?\n");
 		process.exit(1);
 	}
+	if (cfg.simpleProject) {
+		if (!existsSync(cfg.simpleProject) || !statSync(cfg.simpleProject).isDirectory()) {
+			process.stderr.write(`pi-super: --simple ${cfg.simpleProject} is not a directory\n`);
+			process.exit(2);
+		}
+		// Simple mode owns its tmux (its own server, by default): nobody is going to start it
+		// by hand on a box that is somebody's grandma's.
+		const session = cfg.baseSession as string;
+		if (!(await tmux.hasSession(session))) {
+			await tmux.run(["new-session", "-d", "-s", session, "-c", cfg.simpleProject]);
+			process.stdout.write(`pi-super: started tmux session ${session} (tmux ${cfg.socketArgs.join(" ")} attach)\n`);
+		}
+	}
 	const sessions = await tmux.listSessions();
 	if (sessions.length === 0) {
 		process.stderr.write("pi-super: no tmux sessions found — start tmux first\n");
@@ -81,6 +95,7 @@ async function main(): Promise<void> {
 	server.http.listen(cfg.port, cfg.host, () => {
 		server.resumeMeta();
 		process.stdout.write(`pi-super listening on http://${cfg.host}:${cfg.port}\n`);
+		if (cfg.simpleProject) process.stdout.write(`  simple mode: voice-only chat, super works in ${cfg.simpleProject}\n`);
 		const store = new PasskeyStore(cfg.stateDir);
 		const tokenUsable = cfg.authMode === "token" || cfg.allowToken || (cfg.authMode === "auto" && !store.enrolled);
 		process.stdout.write(

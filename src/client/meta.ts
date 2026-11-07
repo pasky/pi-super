@@ -29,9 +29,19 @@ export interface MetaApi {
 	onState?: (state: MetaState) => void;
 	/** Meta agent asked the foreground pi-super client to show a tmux window. */
 	onShowWindow?: (request: { window: string; view: "raw" | "reader" }) => void;
+	/** the server's client build, sent on every (re)connect */
+	onBuild?: (build: string) => void;
 }
 
-export function createMeta(container: HTMLElement): MetaApi {
+export interface MetaViewOptions {
+	/** which items make it to the screen (default: all) */
+	show?: (item: ChatItem) => boolean;
+	/** prefix of spoken items (default 🔊) */
+	speakPrefix?: string;
+}
+
+export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): MetaApi {
+	const speakPrefix = view.speakPrefix ?? "🔊 ";
 	const nodes = new Map<number, HTMLElement>();
 	let ws: WebSocket | undefined;
 	let backoff = 500;
@@ -81,6 +91,7 @@ export function createMeta(container: HTMLElement): MetaApi {
 	}
 
 	function render(item: ChatItem): void {
+		if (view.show && !view.show(item)) return;
 		// One's own message always pulls the view along, whether or not it was pinned: it is
 		// the one item nobody expects to have to go looking for.
 		const stick = atBottom() || (item.kind === "user" && !nodes.has(item.id));
@@ -101,7 +112,7 @@ export function createMeta(container: HTMLElement): MetaApi {
 				if (item.result) node.textContent = `${item.name}\n${item.result}`;
 			};
 		} else if (item.kind === "speak") {
-			linkify(node, `🔊 ${item.text ?? ""}`);
+			linkify(node, `${speakPrefix}${item.text ?? ""}`);
 		} else {
 			linkify(node, item.text ?? "");
 		}
@@ -125,6 +136,7 @@ export function createMeta(container: HTMLElement): MetaApi {
 					container.replaceChildren();
 					for (const item of msg.transcript as ChatItem[]) render(item);
 					api.onState?.(msg.state as MetaState);
+					if (typeof msg.build === "string" && msg.build) api.onBuild?.(msg.build);
 					break;
 				case "item":
 					render(msg.item as ChatItem);

@@ -10,6 +10,10 @@ export interface MetaOptions {
 	socketArgs: string[];
 	model?: string;
 	cwd?: string;
+	/** system prompt addendum in metaDir (default meta-prompt.md) */
+	promptFile?: string;
+	/** simple mode's fixed project: super's tools default into it (see super-meta.ts) */
+	project?: string;
 	piBin?: string;
 	/** load the user's globally configured extensions/packages too (default: no) */
 	inheritExtensions?: boolean;
@@ -201,7 +205,7 @@ export class MetaAgent extends EventEmitter {
 		// pi runs with cwd=$HOME, so these must be absolute.
 		const dir = resolve(this.opts.metaDir);
 		const ext = join(dir, "super-meta.ts");
-		const prompt = join(dir, "meta-prompt.md");
+		const prompt = join(dir, this.opts.promptFile ?? "meta-prompt.md");
 		if (!existsSync(ext)) throw new Error(`meta extension missing: ${ext}`);
 		// -ne keeps the meta agent predictable: only our tools, none of the user's
 		// globally installed packages (status widgets, side-agents, mood tags, ...).
@@ -232,6 +236,7 @@ export class MetaAgent extends EventEmitter {
 			PI_SUPER: "1",
 			PI_SUPER_TMUX_SOCKET: this.opts.socketArgs.join(" "),
 		};
+		if (this.opts.project) env.PI_SUPER_PROJECT = this.opts.project;
 		delete env.TMUX;
 		delete env.TMUX_PANE;
 

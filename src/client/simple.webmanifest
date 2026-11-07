@@ -1,0 +1,19 @@
+{
+	"name": "super",
+	"short_name": "super",
+	"description": "talk to super",
+	"start_url": "./",
+	"scope": "./",
+	"display": "standalone",
+	"orientation": "portrait",
+	"background_color": "#fbf7f0",
+	"theme_color": "#fbf7f0",
+	"icons": [
+		{
+			"src": "./icon.svg",
+			"sizes": "any",
+			"type": "image/svg+xml",
+			"purpose": "any maskable"
+		}
+	]
+}

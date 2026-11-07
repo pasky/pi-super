@@ -13,11 +13,27 @@
 
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
+import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 const SOCKET_ARGS = (process.env.PI_SUPER_TMUX_SOCKET ?? "").split(" ").filter(Boolean);
 const SELF_SESSION_PREFIX = "pisuper-";
+/**
+ * Simple mode (docs/simple.md): super lives in this one directory. There is no project to
+ * switch to and nobody on the other end who could tell it apart from the right one.
+ */
+const PROJECT = process.env.PI_SUPER_PROJECT || undefined;
+
+/** Where a new window may open: anywhere normally, only inside PROJECT in simple mode. */
+function windowCwd(asked: string, project = PROJECT): string {
+	const trimmed = asked.trim();
+	if (!project) return trimmed || homedir();
+	const cwd = resolve(project, trimmed || ".");
+	const rel = relative(project, cwd);
+	if (rel.startsWith("..") || isAbsolute(rel)) throw new Error(`windows open inside ${project} only`);
+	return cwd;
+}
 
 /**
  * Hard ceiling on anything super runs in the foreground. pi delivers the user's words only
@@ -229,13 +245,18 @@ export default function superMeta(pi: ExtensionAPI) {
 		description:
 			"Open a new tmux window (in the user's main session) at a given cwd, optionally typing a command such as `pi` into its interactive shell. The shell stays underneath the command, so Ctrl-Z works. Returns the new window id/index. To start work: open with command 'pi', wait a moment for the TUI, then tmux_send the prompt.",
 		parameters: Type.Object({
-			cwd: Type.String({ description: "absolute working directory for the new window (blank defaults to home)" }),
+			cwd: Type.String({
+				description: PROJECT
+					? `working directory, inside ${PROJECT} (blank = the project itself)`
+					: "absolute working directory for the new window (blank defaults to home)",
+			}),
 			name: Type.Optional(Type.String({ description: "window name" })),
 			command: Type.Optional(Type.String({ description: "command to run (default: the user's shell)" })),
 			session: Type.Optional(Type.String({ description: "target session (default: first non-mirror session)" })),
 		}),
 		async execute(_id, params) {
 			try {
+				const cwd = windowCwd(params.cwd);
 				let session = params.session;
 				if (!session) {
 					const rows = await query(["list-sessions"], ["#{session_name}", "#{session_group}"]);
@@ -245,7 +266,6 @@ export default function superMeta(pi: ExtensionAPI) {
 				}
 				const idx = await query(["list-windows", "-t", `=${session}`], ["#{window_index}"]);
 				const next = idx.reduce((m, r) => Math.max(m, Number(r[0])), -1) + 1;
-				const cwd = params.cwd.trim() || homedir();
 				const args = ["new-window", "-d", "-P", "-F", "#{window_id} #{window_index}", "-t", `=${session}:${next}`, "-c", cwd];
 				if (params.name) args.push("-n", params.name);
 				// Do not pass the command as tmux's pane command: that has no interactive
@@ -269,7 +289,9 @@ export default function superMeta(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	// Simple mode's app has no windows to show: offering the tool would only invite super to
+	// promise a screen that never changes.
+	if (!PROJECT) pi.registerTool({
 		name: "client_show",
 		label: "show window on client",
 		description:

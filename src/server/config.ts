@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 export interface Config {
 	host: string;
@@ -21,6 +21,11 @@ export interface Config {
 	/** keep accepting the bearer token even once passkeys are enrolled (scripts, tests) */
 	allowToken: boolean;
 	allowedOrigins: string[] | undefined; // undefined => same-host only
+	/**
+	 * Simple mode (docs/simple.md): a voice-only chat whose super works in this one
+	 * directory. Undefined => the full pi-super.
+	 */
+	simpleProject: string | undefined;
 }
 
 export interface ParsedArgs extends Config {
@@ -59,6 +64,8 @@ Options:
       --logout            Revoke all passkey sessions and exit
       --reset-token       Generate a fresh access token and exit
       --url               Print the access URL and exit
+      --simple <dir>      Simple mode: a voice-only chat app whose super works in <dir>
+                          only (own port 8723, state dir and tmux server; see docs/simple.md)
   -h, --help              Show this help
 `;
 
@@ -79,6 +86,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		authMode: "auto",
 		allowToken: false,
 		allowedOrigins: undefined,
+		simpleProject: undefined,
 		listPasskeys: false,
 		removePasskey: undefined,
 		logout: false,
@@ -87,6 +95,13 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		resetToken: false,
 	};
 	const origins: string[] = [];
+	// which defaults simple mode may still fill in (an explicit choice always wins)
+	const explicit = {
+		port: process.env.PI_SUPER_PORT !== undefined,
+		stateDir: process.env.PI_SUPER_STATE_DIR !== undefined,
+		session: cfg.baseSession !== undefined,
+		socket: false,
+	};
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i]!;
 		const next = () => {
@@ -98,6 +113,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 			case "-p":
 			case "--port":
 				cfg.port = Number(next());
+				explicit.port = true;
 				break;
 			case "-H":
 			case "--host":
@@ -106,17 +122,21 @@ export function parseArgs(argv: string[]): ParsedArgs {
 			case "-s":
 			case "--session":
 				cfg.baseSession = next();
+				explicit.session = true;
 				break;
 			case "-S":
 			case "--socket-path":
 				cfg.socketArgs = ["-S", next()];
+				explicit.socket = true;
 				break;
 			case "-L":
 			case "--socket-name":
 				cfg.socketArgs = ["-L", next()];
+				explicit.socket = true;
 				break;
 			case "--state-dir":
 				cfg.stateDir = next();
+				explicit.stateDir = true;
 				break;
 			case "--status-line":
 				cfg.statusLine = true;
@@ -162,6 +182,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
 			case "--url":
 				cfg.printUrl = true;
 				break;
+			case "--simple":
+				cfg.simpleProject = resolve(next());
+				break;
 			case "-h":
 			case "--help":
 				cfg.help = true;
@@ -171,8 +194,23 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		}
 	}
 	if (origins.length > 0) cfg.allowedOrigins = origins;
+	if (cfg.simpleProject) {
+		// A simple instance normally runs *next to* the full one, so nothing it owns may
+		// default to the full one's: not the port, not the token (that is a shell), and not
+		// the tmux server its super is let loose on.
+		const slug = simpleSlug(cfg.simpleProject);
+		if (!explicit.port) cfg.port = 8723;
+		if (!explicit.stateDir) cfg.stateDir = join(cfg.stateDir, "simple", cfg.simpleProject.replace(/[/\\]/g, "-"));
+		if (!explicit.socket) cfg.socketArgs = ["-L", `super-${slug}`];
+		if (!explicit.session) cfg.baseSession = slug;
+	}
 	if (!Number.isFinite(cfg.port) || cfg.port <= 0 || cfg.port > 65535) throw new Error("invalid --port");
 	return cfg;
+}
+
+/** A project dir as a tmux-safe name: tmux treats `.` and `:` in targets specially. */
+export function simpleSlug(project: string): string {
+	return basename(project).replace(/[^\w-]+/g, "_") || "simple";
 }
 
 export function helpText(): string {

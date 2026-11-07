@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta
+			name="viewport"
+			content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+		/>
+		<meta name="theme-color" content="#fbf7f0" />
+		<meta name="mobile-web-app-capable" content="yes" />
+		<link rel="manifest" href="./simple.webmanifest" />
+		<title>super</title>
+	</head>
+	<body>
+		<main id="convo" aria-live="polite"></main>
+		<div id="hint"></div>
+		<footer>
+			<div id="caption" aria-live="polite"></div>
+			<div id="status" role="status"></div>
+			<div id="controls">
+				<button id="btn-hush" hidden>
+					<span class="icon">🤫</span><span id="hush-label" class="label"></span>
+				</button>
+				<button id="btn-talk" class="idle">
+					<span id="talk-icon" class="icon">📞</span><span id="talk-label" class="label"></span>
+				</button>
+			</div>
+		</footer>
+		<script type="module" src="./simple.ts"></script>
+	</body>
+</html>

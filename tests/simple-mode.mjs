@@ -1,0 +1,285 @@
+#!/usr/bin/env node
+/**
+ * Simple mode end to end (docs/simple.md): a real `--simple` server on its own tmux server,
+ * a fake pi as its meta agent, and the page in headless Chrome with phone metrics.
+ *
+ *   node tests/simple-mode.mjs [--keep]
+ *
+ * Checks the instance stays what it claims to be — a conversation and nothing else — and
+ * writes /tmp/pi-super-shots/simple-*.png. Look at those: this is where the big-button
+ * layout is verified.
+ */
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { WebSocket } from "ws";
+import { killAndWait, onSignal, removeTempDir, tempDir } from "./lib/tmp.mjs";
+
+const KEEP = process.argv.includes("--keep");
+const CHROME = process.env.CHROME_BIN ?? "google-chrome";
+const PORT = 8795;
+const CDP_PORT = 9335;
+const SHOTS = "/tmp/pi-super-shots";
+const DEVICE = { width: 412, height: 915, deviceScaleFactor: 2.625, mobile: true };
+
+const STATE_DIR = tempDir("pi-super-simple-", { keep: KEEP });
+// unique, because the tmux socket is named after it and must not meet a real instance's
+const PROJECT = join(STATE_DIR, `grandma-${basename(STATE_DIR).slice(-6)}`);
+mkdirSync(PROJECT);
+// what the server derives on its own: proving it did is part of the test
+const SOCKET = `super-${basename(PROJECT)}`;
+
+const log = (...a) => console.log("·", ...a);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const cleanups = [() => removeTempDir(STATE_DIR)];
+const cleanup = async () => {
+	for (const fn of cleanups.reverse()) {
+		try {
+			await fn();
+		} catch {
+			/* best effort */
+		}
+	}
+};
+onSignal(cleanup);
+
+// A meta agent that answers every prompt like super would: a tool call, an ack, some
+// written reply and the spoken answer. It also reports where and how it was started.
+const fakePi = join(STATE_DIR, "fake-pi.mjs");
+writeFileSync(
+	fakePi,
+	`import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(join(STATE_DIR, "pi-started.json"))}, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2), project: process.env.PI_SUPER_PROJECT }));
+process.stdin.setEncoding("utf8");
+let buf = "";
+let n = 0;
+const say = (ev) => process.stdout.write(JSON.stringify(ev) + "\\n");
+process.stdin.on("data", (chunk) => {
+	buf += chunk;
+	if (!buf.includes("\\n")) return;
+	buf = "";
+	n++;
+	say({ type: "agent_start" });
+	say({ type: "tool_execution_start", toolCallId: "a" + n, toolName: "speak", args: { message: "Of course, one moment.", kind: "ack" } });
+	say({ type: "tool_execution_end", toolCallId: "a" + n, toolName: "speak", result: { content: [] } });
+	say({ type: "tool_execution_start", toolCallId: "w" + n, toolName: "tmux_windows", args: {} });
+	say({ type: "tool_execution_end", toolCallId: "w" + n, toolName: "tmux_windows", result: { content: [{ type: "text", text: "{}" }] } });
+	say({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Opened window @3 and sent the task." } });
+	say({ type: "tool_execution_start", toolCallId: "f" + n, toolName: "speak", args: { message: "The letter to Anna is ready. Shall I read it to you?", kind: "final" } });
+	say({ type: "tool_execution_end", toolCallId: "f" + n, toolName: "speak", result: { content: [] } });
+	say({ type: "agent_settled" });
+});
+setInterval(() => {}, 1000);
+`,
+);
+const shim = join(STATE_DIR, "pi");
+writeFileSync(shim, `#!/bin/sh\nexec ${process.execPath} ${fakePi} "$@"\n`, { mode: 0o755 });
+
+async function cdp(url) {
+	const ws = new WebSocket(url, { maxPayload: 64 * 1024 * 1024 });
+	await new Promise((res, rej) => {
+		ws.once("open", res);
+		ws.once("error", rej);
+	});
+	let id = 0;
+	const pending = new Map();
+	ws.on("message", (data) => {
+		const msg = JSON.parse(String(data));
+		if (msg.id && pending.has(msg.id)) {
+			const { resolve, reject } = pending.get(msg.id);
+			pending.delete(msg.id);
+			msg.error ? reject(new Error(JSON.stringify(msg.error))) : resolve(msg.result);
+		}
+	});
+	const send = (method, params = {}) =>
+		new Promise((resolve, reject) => {
+			const n = ++id;
+			pending.set(n, { resolve, reject });
+			ws.send(JSON.stringify({ id: n, method, params }));
+		});
+	const evaluate = async (expression) => {
+		const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+		if (r.exceptionDetails) throw new Error(`page: ${r.exceptionDetails.exception?.description ?? "error"}`);
+		return r.result.value;
+	};
+	const shot = async (name) => {
+		const { data } = await send("Page.captureScreenshot", { format: "png" });
+		const path = join(SHOTS, `${name}.png`);
+		writeFileSync(path, Buffer.from(data, "base64"));
+		log(`shot: ${path}`);
+	};
+	return { send, evaluate, shot, close: () => ws.close() };
+}
+
+/** Does a WebSocket upgrade to `path` get through? Resolves to the HTTP status it got. */
+function upgradeStatus(path, token) {
+	return new Promise((resolve) => {
+		const ws = new WebSocket(`ws://127.0.0.1:${PORT}${path}`, {
+			headers: { authorization: `Bearer ${token}`, origin: `http://127.0.0.1:${PORT}` },
+		});
+		ws.once("open", () => {
+			ws.close();
+			resolve(101);
+		});
+		ws.once("unexpected-response", (_req, res) => resolve(res.statusCode));
+		ws.once("error", () => resolve(0));
+	});
+}
+
+async function main() {
+	mkdirSync(SHOTS, { recursive: true });
+	spawnSync("tmux", ["-L", SOCKET, "kill-server"]);
+	cleanups.push(() => spawnSync("tmux", ["-L", SOCKET, "kill-server"]));
+
+	const server = spawn(
+		"node",
+		["dist/server/index.js", "--simple", PROJECT, "--port", String(PORT), "--state-dir", STATE_DIR, "--pi-bin", shim, "--auth", "token"],
+		{ cwd: new URL("..", import.meta.url).pathname, stdio: ["ignore", "pipe", "pipe"] },
+	);
+	let serverLog = "";
+	server.stdout.on("data", (d) => (serverLog += d));
+	server.stderr.on("data", (d) => (serverLog += d));
+	cleanups.push(() => killAndWait(server));
+	for (let i = 0; i < 40 && !serverLog.includes("listening"); i++) await wait(250);
+	if (!serverLog.includes("listening")) throw new Error(`server did not start:\n${serverLog}`);
+	const token = readFileSync(join(STATE_DIR, "token"), "utf8").trim();
+	const auth = { authorization: `Bearer ${token}` };
+	const get = (path, init = {}) => fetch(`http://127.0.0.1:${PORT}${path}`, { ...init, headers: { ...auth, ...init.headers } });
+
+	const tmuxSession = spawnSync("tmux", ["-L", SOCKET, "display-message", "-p", "-t", basename(PROJECT), "#{pane_current_path}"], {
+		encoding: "utf8",
+	});
+	const page = await (await get("/")).text();
+	const fallback = await (await get("/some/deep/link")).text();
+	const fullPage = await (await get("/index.html")).text();
+	const closed = {};
+	for (const path of ["/api/state", "/api/capture?target=%251", "/api/file?path=/etc/hostname", "/api/voice/offer?mode=dictation"]) {
+		closed[path] = (await get(path, path.includes("offer") ? { method: "POST", headers: { origin: `http://127.0.0.1:${PORT}` }, body: "v=0" } : {})).status;
+	}
+	closed["POST /api/upload"] = (await get("/api/upload", { method: "POST", headers: { origin: `http://127.0.0.1:${PORT}` }, body: "x" })).status;
+	const voiceConfig = (await get("/api/voice/config")).status;
+	const termWs = await upgradeStatus("/ws?cols=80&rows=24", token);
+	const metaWs = await upgradeStatus("/ws/meta", token);
+
+	const chrome = spawn(
+		CHROME,
+		[
+			"--headless=new",
+			`--remote-debugging-port=${CDP_PORT}`,
+			`--user-data-dir=${join(STATE_DIR, "chrome")}`,
+			"--no-first-run",
+			"--disable-component-update",
+			"--no-sandbox",
+			"--disable-gpu",
+			`--window-size=${DEVICE.width},${DEVICE.height}`,
+			"about:blank",
+		],
+		{ stdio: ["ignore", "pipe", "pipe"] },
+	);
+	cleanups.push(() => killAndWait(chrome));
+	let target;
+	for (let i = 0; i < 60 && !target; i++) {
+		await wait(250);
+		try {
+			target = (await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json()).find((t) => t.type === "page");
+		} catch {
+			/* not up yet */
+		}
+	}
+	if (!target) throw new Error("chrome did not start");
+	const c = await cdp(target.webSocketDebuggerUrl);
+	cleanups.push(() => c.close());
+	await c.send("Runtime.enable");
+	await c.send("Page.enable");
+	await c.send("Emulation.setDeviceMetricsOverride", { ...DEVICE, screenWidth: DEVICE.width, screenHeight: DEVICE.height });
+	await c.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+
+	await c.send("Page.navigate", { url: `http://127.0.0.1:${PORT}/?token=${token}&debug=1` });
+	await wait(2500);
+	await c.shot("simple-01-empty");
+	const empty = await c.evaluate(`(() => {
+    const b = document.getElementById("btn-talk").getBoundingClientRect();
+    return {
+      hint: !document.getElementById("hint").hidden,
+      status: document.getElementById("status").textContent,
+      talk: { w: b.width, h: b.height, bottom: b.bottom },
+      // rendered size, not the attribute: CSS can (and once did) override [hidden]
+      hush: document.getElementById("btn-hush").getBoundingClientRect().width === 0,
+      chrome: ["tabs", "term", "reader", "input", "ribbon", "drawer"].filter((id) => document.getElementById(id)),
+    };
+  })()`);
+
+	// what a voice delegation does: the request reaches super through the chat socket
+	await c.evaluate(`window.piSuper.meta.send("Please write a letter to Anna for her birthday.", "voice"); 1`);
+	await wait(1500);
+	await c.shot("simple-02-conversation");
+	const convo = await c.evaluate(`(() => ({
+    bubbles: [...document.querySelectorAll("#convo .chat")].map((n) => n.className + ": " + n.textContent),
+    hint: !document.getElementById("hint").hidden,
+    status: document.getElementById("status").textContent,
+  }))()`);
+	log("conversation:", JSON.stringify(convo.bubbles));
+
+	// Headless Chrome has no microphone to give, so a tap ends in a failed dial: which is the
+	// state worth seeing anyway — it must say so plainly and offer the retry on the same button.
+	await c.evaluate(`document.getElementById("btn-talk").click(); 1`);
+	await wait(3000);
+	await c.shot("simple-03-tapped");
+	const tapped = await c.evaluate(`({
+    state: window.piSuper.voice.state,
+    cls: document.getElementById("btn-talk").className,
+    label: document.getElementById("talk-label").textContent,
+    status: document.getElementById("status").textContent,
+  })`);
+	log("after tap:", JSON.stringify(tapped));
+	await c.evaluate(`window.piSuper.voice.stop({ clearError: true }); 1`);
+
+	const started = JSON.parse(readFileSync(join(STATE_DIR, "pi-started.json"), "utf8"));
+	const promptArg = started.argv[started.argv.indexOf("--append-system-prompt") + 1] ?? "";
+
+	const checks = [
+		["the instance started its own tmux server, in the project", tmuxSession.status === 0 && tmuxSession.stdout.trim() === PROJECT],
+		["/ serves the simple page", /assets\/simple-[\w-]+\.js/.test(page) && !page.includes('id="term"')],
+		["deep links fall back to the simple page", /assets\/simple-[\w-]+\.js/.test(fallback)],
+		["the full app is not served", !fullPage.includes('id="term"')],
+		["terminal, capture, files, upload and dictation are closed", Object.values(closed).every((s) => s === 404)],
+		["voice config stays open", voiceConfig === 200],
+		["no terminal socket", termWs === 404],
+		["the meta socket works", metaWs === 101],
+		["no terminal chrome on the page", empty.chrome.length === 0],
+		["an empty conversation says hello", empty.hint],
+		["the talk button is big and on screen", empty.talk.w >= 150 && empty.talk.h >= 150 && empty.talk.bottom <= DEVICE.height],
+		["quiet only appears on a call", empty.hush],
+		[
+			"the conversation is the request and super's spoken words, nothing else",
+			convo.bubbles.length === 3 &&
+				convo.bubbles[0] === "chat user: Please write a letter to Anna for her birthday." &&
+				convo.bubbles[1] === "chat speak ack: Of course, one moment." &&
+				convo.bubbles[2] === "chat speak final: The letter to Anna is ready. Shall I read it to you?",
+		],
+		["the hello makes way for the conversation", !convo.hint],
+		[
+			"a tap dials, and the button says what it will do next",
+			tapped.state !== "idle" &&
+				tapped.cls === tapped.state &&
+				(tapped.state === "error" ? tapped.label === "Try again" && /didn't work/.test(tapped.status) : tapped.label === "Hang up"),
+		],
+		["super runs in the project", started.cwd === PROJECT && started.project === PROJECT],
+		["super gets the simple prompt", promptArg.endsWith("simple-meta-prompt.md")],
+	];
+	let failed = 0;
+	for (const [name, ok] of checks) {
+		console.log(`${ok ? "PASS" : "FAIL"}  ${name}`);
+		if (!ok) failed++;
+	}
+	if (failed) log("details:", JSON.stringify({ closed, termWs, metaWs, empty, started, tmux: tmuxSession.stdout + tmuxSession.stderr }));
+	if (!KEEP) await cleanup();
+	else log(`kept: http://127.0.0.1:${PORT}/?token=${token}`);
+	process.exit(failed === 0 ? 0 : 1);
+}
+
+main().catch(async (e) => {
+	console.error("simple-mode failed:", e.message);
+	await cleanup();
+	process.exit(1);
+});

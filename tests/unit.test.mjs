@@ -287,6 +287,32 @@ test("parseArgs maps flags and rejects nonsense", () => {
 	assert.throws(() => parseArgs(["--port"]), /requires a value/);
 });
 
+test("a simple instance shares nothing with the full one unless told to", () => {
+	const env = { port: process.env.PI_SUPER_PORT, state: process.env.PI_SUPER_STATE_DIR, session: process.env.PI_SUPER_SESSION };
+	delete process.env.PI_SUPER_PORT;
+	delete process.env.PI_SUPER_STATE_DIR;
+	delete process.env.PI_SUPER_SESSION;
+	try {
+		const full = parseArgs([]);
+		const simple = parseArgs(["--simple", "/home/x/My Grandma.v2"]);
+		assert.equal(simple.simpleProject, "/home/x/My Grandma.v2");
+		assert.notEqual(simple.port, full.port);
+		// its token and passkeys are its own: the full instance's token is a shell
+		assert.ok(simple.stateDir.startsWith(`${full.stateDir}/simple/`), simple.stateDir);
+		assert.notEqual(simple.stateDir, full.stateDir);
+		// its super must not see (or type into) the full instance's tmux
+		assert.deepEqual(simple.socketArgs, ["-L", "super-My_Grandma_v2"]);
+		assert.equal(simple.baseSession, "My_Grandma_v2");
+
+		const pinned = parseArgs(["--simple", "/p", "-p", "9001", "--state-dir", "/s", "-S", "/sock", "-s", "work"]);
+		assert.deepEqual([pinned.port, pinned.stateDir, pinned.socketArgs, pinned.baseSession], [9001, "/s", ["-S", "/sock"], "work"]);
+	} finally {
+		for (const [k, v] of [["PI_SUPER_PORT", env.port], ["PI_SUPER_STATE_DIR", env.state], ["PI_SUPER_SESSION", env.session]]) {
+			if (v !== undefined) process.env[k] = v;
+		}
+	}
+});
+
 // --- meta agent watchdog ---------------------------------------------------
 
 test("client_show tool completion requests a validated foreground-client switch", async () => {

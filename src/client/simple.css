@@ -1,0 +1,213 @@
+/*
+ * Simple mode: one conversation, one button. Light, high contrast and large, because the
+ * person holding the phone may not see small grey text — and must never have to aim.
+ */
+:root {
+	--bg: #fbf7f0;
+	--fg: #1d1b18;
+	--dim: #5f5a52;
+	--me: #e4ecf7;
+	--me-edge: #3a6bb5;
+	--super: #ffffff;
+	--super-edge: #2f8f46;
+	--go: #2f8f46;
+	--stop: #c0392b;
+	--wait: #c98a1a;
+}
+
+html,
+body {
+	margin: 0;
+	height: 100%;
+	overscroll-behavior: none;
+	background: var(--bg);
+	color: var(--fg);
+	font: 22px/1.4 system-ui, -apple-system, sans-serif;
+}
+
+body {
+	display: flex;
+	flex-direction: column;
+	height: 100dvh;
+	padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+	box-sizing: border-box;
+	position: relative;
+}
+
+#convo {
+	flex: 1;
+	overflow-y: auto;
+	padding: 16px 14px 8px;
+	-webkit-overflow-scrolling: touch;
+}
+
+#hint {
+	position: absolute;
+	inset: 25% 10% auto;
+	text-align: center;
+	color: var(--dim);
+	font-size: 26px;
+	pointer-events: none;
+}
+
+.chat {
+	margin: 0 0 14px;
+	padding: 12px 16px;
+	border-radius: 18px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	user-select: text;
+	max-width: 88%;
+}
+
+.chat.user {
+	background: var(--me);
+	border: 2px solid var(--me-edge);
+	margin-left: auto;
+	border-bottom-right-radius: 4px;
+}
+
+.chat.speak {
+	background: var(--super);
+	border: 2px solid var(--super-edge);
+	border-bottom-left-radius: 4px;
+}
+
+.chat a {
+	color: var(--me-edge);
+}
+
+footer {
+	padding: 6px 14px 28px;
+	text-align: center;
+}
+
+#caption {
+	min-height: 1.4em;
+	color: var(--dim);
+	font-style: italic;
+	font-size: 20px;
+}
+
+#status {
+	margin: 4px 0 14px;
+	font-weight: 600;
+}
+
+#status.err {
+	color: var(--stop);
+}
+
+#controls {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 24px;
+}
+
+#controls button {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	border: none;
+	border-radius: 50%;
+	color: #fff;
+	font: inherit;
+	font-weight: 700;
+	touch-action: manipulation;
+	-webkit-tap-highlight-color: transparent;
+}
+
+/* display:flex above would otherwise beat the hidden attribute */
+#controls button[hidden] {
+	display: none;
+}
+
+#controls .icon {
+	font-size: 1.6em;
+	line-height: 1;
+}
+
+#controls .label {
+	font-size: 0.8em;
+	margin-top: 4px;
+}
+
+#btn-talk {
+	width: min(44vw, 200px);
+	height: min(44vw, 200px);
+	background: var(--go);
+	box-shadow: 0 6px 18px #0004;
+}
+
+#btn-talk .icon {
+	font-size: 2.6em;
+}
+
+#btn-talk.live,
+#btn-talk.connecting {
+	background: var(--stop);
+}
+
+#btn-talk.connecting {
+	animation: pulse 1.2s ease-in-out infinite;
+}
+
+#btn-talk.error {
+	background: var(--wait);
+}
+
+#btn-hush {
+	width: min(26vw, 120px);
+	height: min(26vw, 120px);
+	background: var(--dim);
+}
+
+@keyframes pulse {
+	50% {
+		opacity: 0.6;
+	}
+}
+
+/* the passkey lock screen (auth.ts) */
+#lock {
+	position: fixed;
+	inset: 0;
+	z-index: 50;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--bg);
+	padding: 24px;
+}
+
+.lock-card {
+	max-width: 360px;
+	text-align: center;
+}
+
+.lock-card h1 {
+	margin: 0 0 10px;
+}
+
+.lock-card p {
+	color: var(--dim);
+}
+
+.lock-card p.err {
+	color: var(--stop);
+}
+
+button.primary,
+a.primary {
+	display: inline-block;
+	padding: 16px 32px;
+	border: none;
+	border-radius: 14px;
+	background: var(--go);
+	color: #fff;
+	font: inherit;
+	font-weight: 700;
+	text-decoration: none;
+}

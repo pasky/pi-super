@@ -30,14 +30,18 @@ if ! npm run build >/tmp/pi-super-post-commit.log 2>&1; then
 fi
 
 # Restart only a service that is already up: if it was deliberately stopped, leave it so.
-if systemctl --user is-active --quiet pi-super.service 2>/dev/null; then
-	if systemctl --user restart pi-super.service 2>/dev/null; then
-		echo "post-commit: rebuilt, restarted pi-super.service"
+# pi-super-simple runs the same code (docs/simple.md), so it goes stale just the same.
+restarted=""
+for unit in pi-super.service pi-super-simple.service; do
+	systemctl --user is-active --quiet "$unit" 2>/dev/null || continue
+	restarted=1
+	if systemctl --user restart "$unit" 2>/dev/null; then
+		echo "post-commit: rebuilt, restarted $unit"
 	else
-		echo "post-commit: rebuilt, but 'systemctl --user restart pi-super' FAILED — restart it by hand"
+		echo "post-commit: rebuilt, but 'systemctl --user restart $unit' FAILED — restart it by hand"
 	fi
-	exit 0
-fi
+done
+[ -n "$restarted" ] && exit 0
 
 # Not under systemd: a server started by hand is still stale, and only its owner can say
 # when it may go down.
