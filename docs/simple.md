@@ -19,6 +19,39 @@ pi-super --simple ~/babicka          # → http://127.0.0.1:8723/?token=…
 * Everything happens in one fixed directory. super keeps its usual job — it routes work to
   `pi` sessions in tmux windows and reports back — but all of them run in that directory.
 
+## The brain: super in a project, or muaddib
+
+`--simple <dir>` puts super (the pi meta agent, steering pi sessions in tmux) in charge,
+confined to one project directory. `--muaddib <home>` puts
+[muaddib](https://github.com/pasky/muaddib) in charge instead, and is what the grandma
+deployment uses:
+
+```sh
+pi-super --muaddib ~/.muaddib-profiles/grandma --muaddib-bin ~/projects/hai/muaddib/dist/app/main.js
+```
+
+* pi-super starts `muaddib` as a child with `MUADDIB_HOME=<home>` and talks to it through
+  muaddib's **ipc room** (the `child_process` IPC channel; muaddib
+  `src/rooms/ipc/monitor.ts`). One fixed arc, `ipc:pi-super#<home's basename>`.
+* What muaddib brings is exactly what a non-technical user's assistant needs and super
+  does not have: every bit of work runs in a per-arc Gondolin VM sandbox with a persistent
+  workspace (her letters and notes live there), long conversations are handled by its
+  context management and chronicle, and its arc events make "remind me at nine" an actual
+  reminder.
+* Every muaddib reply becomes something super *said* (a `speak` item), so the phone, the
+  voice call and the transcript work unchanged; muaddib's `done` drives "working on it".
+  Replies arrive whole — `responseMaxBytes` in the profile is the only length limit.
+  (IRC via irssi-varlink would have worked without touching muaddib, but splits a reply
+  into two ~440-byte lines and flattens line breaks: a letter does not survive that.)
+* muaddib runs whether or not anyone is on the phone, so its events fire; a reply nobody
+  hears is still on the screen. If it crashes it is restarted with backoff; if pi-super
+  dies, muaddib exits with it (the IPC channel closes).
+* There is no tmux and no project directory: muaddib's VM is the workspace. The prompt,
+  models and language live in the profile's `config.json` (an `ipc` room with a
+  `botName`, `irc` disabled — it defaults to on).
+* pi-super keeps only what it shows (`muaddib-transcript.jsonl` in its state dir);
+  muaddib keeps its own history of the arc.
+
 ## Why an instance and not a route
 
 The obvious alternative is a `/simple` page served by the main pi-super. It does not work,

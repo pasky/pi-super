@@ -10,7 +10,7 @@ import { Tmux, appOwnsPageKeys } from "../dist/server/tmux.js";
 import { storeUpload } from "../dist/server/uploads.js";
 import { foldWorktree, prettyPath, projectOf } from "../dist/server/projects.js";
 import { subagentExtensions } from "../dist/server/meta.js";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -309,6 +309,13 @@ test("a simple instance shares nothing with the full one unless told to", () => 
 		assert.notEqual(twin.stateDir, simple.stateDir);
 		assert.notDeepEqual(twin.socketArgs, simple.socketArgs);
 
+		// muaddib's home names the instance just like a project dir would
+		const mu = parseArgs(["--muaddib", "/home/x/.muaddib-profiles/grandma"]);
+		assert.equal(mu.muaddibHome, "/home/x/.muaddib-profiles/grandma");
+		assert.equal(mu.simpleProject, mu.muaddibHome);
+		assert.equal(mu.port, simple.port);
+		assert.throws(() => parseArgs(["--simple", "/p", "--muaddib", "/m"]), /alternatives/);
+
 		const pinned = parseArgs(["--simple", "/p", "-p", "9001", "--state-dir", "/s", "-S", "/sock", "-s", "work"]);
 		assert.deepEqual([pinned.port, pinned.stateDir, pinned.socketArgs, pinned.baseSession], [9001, "/s", ["-S", "/sock"], "work"]);
 	} finally {
@@ -316,6 +323,94 @@ test("a simple instance shares nothing with the full one unless told to", () => 
 			if (v !== undefined) process.env[k] = v;
 		}
 	}
+});
+
+test("muaddib answers through the ipc room, and its words survive a restart", async () => {
+	const dir = tempDir("pi-super-muaddib-");
+	const fake = join(dir, "fake-muaddib.js");
+	// muaddib's ipc room, as far as pi-super can tell (muaddib src/rooms/ipc/monitor.ts)
+	writeFileSync(
+		fake,
+		`import { appendFileSync, writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(join(dir, "home.txt"))}, process.env.MUADDIB_HOME);
+appendFileSync(${JSON.stringify(join(dir, "starts.txt"))}, "x");
+process.send({ type: "ready", mynick: "super" });
+process.on("message", (m) => {
+	if (m.content === "crash") process.exit(3);
+	process.send({ type: "response", id: m.id, server: m.server, channel: m.channel, text: "Dear Anna,\\n\\n" + "x".repeat(3000) + "\\n\\n" + m.nick + "@" + m.server + "#" + m.channel });
+	process.send({ type: "done", id: m.id });
+});
+process.on("disconnect", () => process.exit(0));
+`,
+	);
+	writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+	const { MuaddibAgent } = await import("../dist/server/muaddib.js");
+	const opts = { home: dir, bin: fake, stateDir: join(dir, "state"), server: "pi-super", channel: "grandma", nick: "grandma", restartMs: 50 };
+	const agent = new MuaddibAgent(opts);
+	const spoken = [];
+	agent.on("speak", (s) => spoken.push(s));
+	const settled = () => new Promise((resolve) => agent.once("settled", resolve));
+	const starts = () => (existsSync(join(dir, "starts.txt")) ? readFileSync(join(dir, "starts.txt"), "utf8").length : 0);
+
+	// asked before the child is even up: it waits for ready instead of vanishing
+	let done = settled();
+	agent.prompt("write a letter to Anna");
+	assert.equal(agent.state.busy, true);
+	await done;
+	assert.equal(agent.state.busy, false);
+	assert.equal(readFileSync(join(dir, "home.txt"), "utf8"), dir);
+	assert.equal(spoken.length, 1);
+	assert.equal(spoken[0].kind, "final");
+	// whole: no IRC-style splitting or flattening on the way
+	assert.ok(spoken[0].message.startsWith("Dear Anna,\n\nxxx") && spoken[0].message.length > 3000);
+	assert.ok(spoken[0].message.endsWith("grandma@pi-super#grandma"));
+
+	// a request the crash took down is put back in front of her (not replayed, not
+	// silently "answered"), and the child comes back by itself
+	done = settled();
+	agent.prompt("crash");
+	await done;
+	assert.equal(agent.state.busy, false);
+	assert.ok(agent.transcript.some((i) => i.kind === "system" && /^meta agent exited/.test(i.text)));
+	assert.ok(agent.transcript.some((i) => i.kind === "system" && /^unanswered since .*\ncrash$/.test(i.text)));
+	for (let i = 0; i < 100 && starts() < 2; i++) await new Promise((r) => setTimeout(r, 20));
+	assert.equal(starts(), 2, "respawned without being asked");
+	done = settled();
+	agent.prompt("still there?");
+	await done;
+	assert.equal(spoken.length, 2);
+
+	// one child at a time: asking during a stop does not race a second one into life
+	const stopping = agent.stop();
+	agent.prompt("after the stop");
+	assert.equal(starts(), 2);
+	await stopping;
+	done = settled();
+	await done;
+	assert.equal(starts(), 3);
+	assert.equal(spoken.length, 3);
+	await agent.stop();
+
+	// a torn last line must not swallow the next entry
+	appendFileSync(join(dir, "state", "muaddib-transcript.jsonl"), '{"kind":"spe');
+	const again = new MuaddibAgent(opts);
+	again.note("unanswered since yesterday (voice) — resend if it still matters:\nhello");
+	const third = new MuaddibAgent(opts);
+	assert.deepEqual(
+		third.transcript.map((i) => [i.kind, i.text.slice(0, 12)]),
+		[
+			["user", "write a lett"],
+			["speak", "Dear Anna,\n\n"],
+			["user", "crash"],
+			["system", "unanswered s"],
+			["user", "still there?"],
+			["speak", "Dear Anna,\n\n"],
+			["user", "after the st"],
+			["speak", "Dear Anna,\n\n"],
+			["system", "unanswered s"],
+		],
+		"the conversation and what it lost come back, not the process chatter",
+	);
 });
 
 // --- meta agent watchdog ---------------------------------------------------

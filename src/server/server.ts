@@ -3,10 +3,11 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import { extname, join, normalize } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { COOKIE_NAME, isAuthed, isSecureRequest, originAllowed, requestToken, scopeCookies, tokenEquals } from "./auth.js";
-import { type Config, simpleId } from "./config.js";
+import { type Config, simpleId, simpleSlug } from "./config.js";
 import { buildVocabulary, dictationInstructions } from "./dictation.js";
 import { readPeek } from "./files.js";
-import { type ChatItem, MetaAgent } from "./meta.js";
+import { type ChatAgent, type ChatItem, MetaAgent } from "./meta.js";
+import { MuaddibAgent } from "./muaddib.js";
 import { scrollBottomKey } from "./pi-keybindings.js";
 import { PromptLog } from "./prompts.js";
 import { SESSION_PREFIX, sweepStaleSessions, TermConnection } from "./term.js";
@@ -75,15 +76,25 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	/** the page this instance is: the full app, or simple mode's voice-only chat */
 	const entry = simple ? "simple.html" : "index.html";
 	if (cfg.simpleProject) scopeCookies(`_${simpleId(cfg.simpleProject)}`);
-	const meta = new MetaAgent({
-		metaDir: cfg.metaDir,
-		socketArgs: cfg.socketArgs,
-		...(simple ? { cwd: cfg.simpleProject, project: cfg.simpleProject, promptFile: "simple-meta-prompt.md" } : {}),
-		model: cfg.metaModel,
-		piBin: cfg.piBin,
-		inheritExtensions: cfg.metaInheritExtensions,
-		sessionDir: join(cfg.stateDir, "meta-sessions"),
-	});
+	const meta: ChatAgent = cfg.muaddibHome
+		? new MuaddibAgent({
+				home: cfg.muaddibHome,
+				bin: cfg.muaddibBin,
+				stateDir: cfg.stateDir,
+				// one fixed conversation: the arc is ipc:pi-super#<profile>
+				server: "pi-super",
+				channel: simpleSlug(cfg.muaddibHome),
+				nick: simpleSlug(cfg.muaddibHome),
+			})
+		: new MetaAgent({
+				metaDir: cfg.metaDir,
+				socketArgs: cfg.socketArgs,
+				...(simple ? { cwd: cfg.simpleProject, project: cfg.simpleProject, promptFile: "simple-meta-prompt.md" } : {}),
+				model: cfg.metaModel,
+				piBin: cfg.piBin,
+				inheritExtensions: cfg.metaInheritExtensions,
+				sessionDir: join(cfg.stateDir, "meta-sessions"),
+			});
 
 	const prompts = new PromptLog(cfg.stateDir);
 	/** prompt ids handed to the agent whose turn has not settled yet */
@@ -1022,8 +1033,9 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		async close() {
 			clearInterval(revalidate);
 			socketAuth.clear();
-			await meta.stop();
+			// sockets first: a prompt arriving while the agent winds down would start it again
 			for (const ws of wss.clients) ws.terminate();
+			await meta.stop();
 			for (const term of live) await term.dispose();
 			live.clear();
 			metaClients.clear();

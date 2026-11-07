@@ -27,6 +27,13 @@ export interface Config {
 	 * directory. Undefined => the full pi-super.
 	 */
 	simpleProject: string | undefined;
+	/**
+	 * Simple mode with muaddib as the brain: its MUADDIB_HOME. Then simpleProject is the
+	 * same path (it names the instance) and there is no tmux at all.
+	 */
+	muaddibHome: string | undefined;
+	/** `muaddib` executable or its dist/app/main.js */
+	muaddibBin: string;
 }
 
 export interface ParsedArgs extends Config {
@@ -67,6 +74,9 @@ Options:
       --url               Print the access URL and exit
       --simple <dir>      Simple mode: a voice-only chat app whose super works in <dir>
                           only (own port 8723, state dir and tmux server; see docs/simple.md)
+      --muaddib <home>    Simple mode, with a muaddib child as the brain instead of super:
+                          <home> is its MUADDIB_HOME (config.json with the ipc room)
+      --muaddib-bin <p>   muaddib executable or dist/app/main.js (default: muaddib)
   -h, --help              Show this help
 `;
 
@@ -88,6 +98,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		allowToken: false,
 		allowedOrigins: undefined,
 		simpleProject: undefined,
+		muaddibHome: undefined,
+		muaddibBin: process.env.PI_SUPER_MUADDIB_BIN ?? "muaddib",
 		listPasskeys: false,
 		removePasskey: undefined,
 		logout: false,
@@ -184,7 +196,16 @@ export function parseArgs(argv: string[]): ParsedArgs {
 				cfg.printUrl = true;
 				break;
 			case "--simple":
+				if (cfg.simpleProject) throw new Error("--simple and --muaddib are alternatives");
 				cfg.simpleProject = resolve(next());
+				break;
+			case "--muaddib":
+				if (cfg.simpleProject) throw new Error("--simple and --muaddib are alternatives");
+				cfg.muaddibHome = resolve(next());
+				cfg.simpleProject = cfg.muaddibHome;
+				break;
+			case "--muaddib-bin":
+				cfg.muaddibBin = resolve(next());
 				break;
 			case "-h":
 			case "--help":

@@ -109,13 +109,31 @@ export type ChatItem =
 	| { kind: "system"; id: number; text: string };
 
 /**
+ * What the server needs from whatever answers the user: the pi meta agent below, or in
+ * simple mode possibly muaddib (muaddib.ts). Events: item, state, speak, settled, exit,
+ * log, and (pi only) clientControl.
+ */
+export interface ChatAgent extends EventEmitter {
+	readonly transcript: ChatItem[];
+	readonly state: { running: boolean; busy: boolean; model?: string };
+	readonly conversationTurns: number;
+	readonly hasPreviousSession: boolean;
+	start(): void;
+	stop(): Promise<void>;
+	prompt(message: string, images?: Array<{ data: string; mimeType: string }>): void;
+	abort(): void;
+	note(text: string): void;
+	newSession(): void;
+}
+
+/**
  * The meta agent: a `pi --mode rpc` child owned by pi-super.
  *
  * RPC (not a tmux window) because the phone chat view and the voice plane both need
  * structured turn/tool events, and because scraping a TUI of the agent that scrapes
  * TUIs is a bad joke. Its *work* is still fully visible in tmux — that is where it acts.
  */
-export class MetaAgent extends EventEmitter {
+export class MetaAgent extends EventEmitter implements ChatAgent {
 	private proc: ChildProcessWithoutNullStreams | undefined;
 	private buf = "";
 	private seq = 0;

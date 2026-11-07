@@ -88,7 +88,8 @@ worktrees, handled transparently behind the scenes).
 conversation: one big button to call, the conversation in large type, no terminal, no
 windows, no typing. Its super works in that one directory only, with its own token, its
 own memory and its own tmux server, so it can run next to your own pi-super without either
-seeing the other. See [docs/simple.md](docs/simple.md).
+seeing the other. With `--muaddib <profile>` the brain is a sandboxed
+[muaddib](https://github.com/pasky/muaddib) instead. See [docs/simple.md](docs/simple.md).
 
 ## Quick start
 
@@ -121,6 +122,7 @@ Options:
       --reset-token       Roll the access token
       --url               Print the access URL and exit
       --simple <dir>      Simple mode: voice-only chat, super confined to <dir>
+      --muaddib <home>    Simple mode with a muaddib child (that MUADDIB_HOME) as the brain
 ```
 
 The meta agent runs without your global pi extensions, except those listed in

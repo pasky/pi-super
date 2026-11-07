@@ -1,16 +1,23 @@
 [Unit]
-Description=pi-super simple mode — voice-only super for one project (docs/simple.md)
+Description=pi-super simple mode — voice-only chat for one person (docs/simple.md)
 
 [Service]
 Type=simple
 WorkingDirectory=%h/projects/hai/pi-super
-# The project super lives in. Edit this line (or override with `systemctl --user edit`).
-Environment=PI_SUPER_SIMPLE_PROJECT=%h/grandma
-ExecStart=/bin/bash -lc 'exec node dist/server/index.js --simple "$PI_SUPER_SIMPLE_PROJECT"'
-# Simple mode starts its own tmux server, which therefore lives in this unit's cgroup. The
-# default KillMode would take it down with every restart — and with it every agent super
-# had at work. pi-super stops its meta agent itself on SIGTERM.
-KillMode=process
+# The brain: a muaddib profile (MUADDIB_HOME with the ipc room enabled) and the muaddib
+# to run it with. For super-in-a-project instead, replace the --muaddib arguments with
+# --simple <dir>. Edit here or with `systemctl --user edit pi-super-simple`.
+Environment=PI_SUPER_MUADDIB_HOME=%h/.muaddib-profiles/grandma
+Environment=PI_SUPER_MUADDIB_BIN=%h/projects/hai/muaddib/dist/app/main.js
+ExecStart=/bin/bash -lc 'exec node dist/server/index.js --muaddib "$PI_SUPER_MUADDIB_HOME"'
+# Only pi-super gets the SIGTERM; it stops muaddib itself, gracefully (up to 20s while
+# muaddib closes its sandbox VMs), and systemd waits for the whole cgroup to empty before
+# a restart, so two muaddibs never share the profile. An orphan (pi-super crashed) exits on
+# its own once the IPC channel closes. For --simple use KillMode=process instead: that
+# mode starts its own tmux server in this cgroup, and any other mode would kill every
+# agent at work on each restart.
+KillMode=mixed
+TimeoutStopSec=45
 Restart=on-failure
 RestartSec=2
 
