@@ -191,14 +191,14 @@ async function main() {
 			["dist/server/index.js", "--simple", PROJECT, "--state-dir", STATE_DIR, "--pair", "typed-phone"],
 			{ cwd: new URL("..", import.meta.url).pathname, encoding: "utf8" },
 		);
-		return /^code: (\S+)/m.exec(out.stdout)?.[1] ?? "";
+		return /type (\S+)$/m.exec(out.stdout)?.[1] ?? "";
 	};
 	const tokenStatus = (await fetch(`http://127.0.0.1:${PORT}/api/voice/config`, { headers: { authorization: `Bearer ${token}` } })).status;
 	const tokenWs = await upgradeStatus("/ws/meta", { authorization: `Bearer ${token}` });
 	// Opening a link spends nothing (link previews and scanners open it first); the page's
 	// button POSTs the code.
 	const link = pairLink();
-	const code = new URL(link).searchParams.get("pair");
+	const code = new URL(link).pathname.slice(1);
 	const opened = [(await fetch(link)).status, (await fetch(link)).status];
 	const redeem = () =>
 		fetch(`http://127.0.0.1:${PORT}/api/auth/pair`, {
@@ -278,7 +278,7 @@ async function main() {
 	// sign this browser out again, so the link below is tried on an unpaired phone
 	await c.send("Network.enable");
 	await c.send("Network.clearBrowserCookies");
-	await c.send("Page.navigate", { url: `${pairLink()}&debug=1` });
+	await c.send("Page.navigate", { url: `${pairLink()}?debug=1` });
 	await wait(2000);
 	await c.shot("simple-00-connect");
 	const connect = await c.evaluate(`({ lock: document.getElementById("lock")?.textContent ?? "", button: !!document.getElementById("btn-pair") })`);
@@ -334,7 +334,7 @@ async function main() {
 
 	const checks = [
 		["the token opens nothing, over HTTP or WebSocket", tokenStatus === 401 && tokenWs === 401],
-		["opening a pairing link spends nothing", opened.every((s) => s === 200)],
+		["opening a pairing link spends nothing", opened.every((s) => s === 200) && /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code)],
 		["the connect button signs a device in, once", paired.status === 200 && /^pi_super_sid_/.test(cookie) && reused === 403],
 		["a phone opening its link is asked to connect", /Connect this phone/.test(connect.lock) && connect.button],
 		["an unpaired phone is told to open its link or type its code", /Not connected yet/.test(unpaired.lock) && unpaired.convo === 0],

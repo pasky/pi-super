@@ -20,8 +20,8 @@ const PAIRED_TTL_MS = 365 * 24 * 3600 * 1000;
 /** renew a paired session's expiry (and cookie) at most this often */
 const PAIRED_RENEW_MS = 24 * 3600 * 1000;
 const PAIRING_TTL_MS = 24 * 3600 * 1000;
-/** typed pairing codes: no 0/O, 1/I/L — a code read out loud must not be misheard */
-const SHORT_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+/** pairing codes: no 0/O, 1/I/L — a code read out loud must not be misheard */
+const PAIRING_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 /** sessions of paired devices carry this in place of a credential id */
 const PAIRED = "paired:";
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
@@ -59,8 +59,7 @@ interface StoreFile {
 	credentials: StoredCredential[];
 	sessions: Session[];
 	/** one-time pairing codes, hashed: the file must not hold a way in */
-	/** `short`: the typed code's hash, for the same pairing */
-	pairings?: Array<{ hash: string; short?: string; label: string; expiresAt: number }>;
+	pairings?: Array<{ hash: string; label: string; expiresAt: number }>;
 }
 
 /**
@@ -186,33 +185,27 @@ export class PasskeyStore {
 	 * if nobody does, so the link is worthless the moment it has done its job. Minted from
 	 * the command line (a second process), hence kept in the file, and only as a hash.
 	 */
-	mintPairing(label: string): { code: string; short: string } {
+	mintPairing(label: string): string {
 		this.syncFromDisk();
-		// 128 bits: unguessable for a single-use code that dies in a day
-		const code = randomBytes(16).toString("base64url");
-		// ...and the same pairing as something a person can type, because a link does not
-		// survive every way of passing it on (read off a wrapping terminal, dictated over the
-		// phone). 8 characters of 31 (~40 bits) with every attempt rate limited (server.ts):
+		// Short enough to survive any way of passing it on — inside a link read off a
+		// wrapping terminal (a 128-bit one never arrived intact), or typed, or dictated over
+		// the phone. 8 characters of 31 (~40 bits) with every attempt rate limited (server.ts):
 		// a day of guessing at the limit (10 a minute, for everyone together) has a ~1 in 50
 		// million chance.
-		const short = Array.from(randomBytes(8), (b) => SHORT_ALPHABET[b % SHORT_ALPHABET.length]).join("");
+		const raw = Array.from(randomBytes(8), (b) => PAIRING_ALPHABET[b % PAIRING_ALPHABET.length]).join("");
 		const now = Date.now();
 		this.data.pairings = (this.data.pairings ?? []).filter((p) => p.expiresAt > now);
-		this.data.pairings.push({ hash: hashCode(code), short: hashCode(short), label, expiresAt: now + PAIRING_TTL_MS });
+		this.data.pairings.push({ hash: hashCode(raw), label, expiresAt: now + PAIRING_TTL_MS });
 		this.save();
-		return { code, short: `${short.slice(0, 4)}-${short.slice(4)}` };
+		return `${raw.slice(0, 4)}-${raw.slice(4)}`;
 	}
 
-	/**
-	 * Spend a pairing — by its link code or its typed code — on a session of the device's
-	 * own. Single use, whatever happens.
-	 */
+	/** Spend a pairing code on a session of the device's own. Single use, whatever happens. */
 	redeemPairing(code: string, secure: boolean): { cookie: string; label: string } | undefined {
 		this.syncFromDisk();
-		const hash = hashCode(code);
-		// typed: any case, any spacing or dashes
-		const typed = hashCode(code.toUpperCase().replace(/[^A-Z0-9]/g, ""));
-		const entry = (this.data.pairings ?? []).find((p) => p.hash === hash || p.short === typed);
+		// typed by a person: any case, any spacing or dashes
+		const hash = hashCode(code.toUpperCase().replace(/[^A-Z0-9]/g, ""));
+		const entry = (this.data.pairings ?? []).find((p) => p.hash === hash);
 		if (!entry) return undefined;
 		this.data.pairings = (this.data.pairings ?? []).filter((p) => p !== entry);
 		this.save();

@@ -34,12 +34,10 @@ const api = async <T>(path: string, body?: unknown): Promise<T> => {
 
 export const authState = (): Promise<AuthState> => api<AuthState>("/api/auth/state");
 
-const pairingCode = (): string | null => new URLSearchParams(location.search).get("pair");
-const withoutPairing = (): string => {
-	const url = new URL(location.href);
-	url.searchParams.delete("pair");
-	return `${url.pathname}${url.search}`;
-};
+/** a pairing link is the code as the path: `/ABCD-EFGH` (see PasskeyStore.mintPairing) */
+const PAIRING_PATH = /^\/([A-Za-z0-9]{4}-?[A-Za-z0-9]{4})$/;
+const pairingCode = (): string | null => PAIRING_PATH.exec(location.pathname)?.[1] ?? null;
+const withoutPairing = (): string => `/${location.search}`;
 
 export async function enrollPasskey(label: string): Promise<string> {
 	const create = async (anyAuthenticator: boolean) => {
