@@ -9,7 +9,9 @@
 const en = {
 	talk: "Talk",
 	hangUp: "Hang up",
-	quiet: "Quiet",
+	// interrupts the voice mid-sentence (it does not mute anything)
+	stop: "Stop",
+	voice: "Voice",
 	retry: "Try again",
 	ready: "Tap the green button to talk.",
 	connecting: "Connecting…",
@@ -33,7 +35,8 @@ export type SimpleStrings = typeof en;
 const cs: SimpleStrings = {
 	talk: "Mluvit",
 	hangUp: "Zavěsit",
-	quiet: "Ticho",
+	stop: "Přestaň",
+	voice: "Hlas",
 	retry: "Znovu",
 	ready: "Klepni na zelené tlačítko a mluv.",
 	connecting: "Připojuji…",

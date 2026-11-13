@@ -13,7 +13,7 @@ import { PromptLog } from "./prompts.js";
 import { SESSION_PREFIX, sweepStaleSessions, TermConnection } from "./term.js";
 import { Tmux } from "./tmux.js";
 import { MAX_UPLOAD_BYTES, readBody, storeUpload } from "./uploads.js";
-import { detectVoiceConfig, negotiateOffer } from "./voice.js";
+import { CODEX_VOICES, detectVoiceConfig, negotiateOffer } from "./voice.js";
 import { PasskeyStore, rpIdFor, SESSION_COOKIE } from "./webauthn.js";
 
 const MIME: Record<string, string> = {
@@ -623,6 +623,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				const voice = detectVoiceConfig();
 				sendJson(res, 200, {
 					...voice,
+					// what a call may ask for instead (?voice= on the offer)
+					voices: voice.provider === "codex" ? CODEX_VOICES : [],
 					enabled: voice.provider !== "none" && cfg.metaEnabled,
 					// without a meta agent there is nothing for a voice front end to delegate to,
 					// so the client must not fall back to browser speech either
@@ -642,6 +644,10 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					return;
 				}
 				const voice = detectVoiceConfig();
+				// a voice the user picked — only from the set this backend has: a V2 name in a
+				// gpt-live session is a 403 that looks like an entitlement failure
+				const asked = url.searchParams.get("voice");
+				if (asked && voice.provider === "codex" && CODEX_VOICES.includes(asked)) voice.voice = asked;
 				const sdp = (await readBody(req, 1024 * 1024)).toString("utf8");
 				// same session, different job: ?mode=dictation asks the model to be a microphone
 				const instructions =
@@ -1104,10 +1110,12 @@ export function voiceInstructions(metaDir: string, priorTurns: number, promptFil
 		base = "You are the voice of super. Delegate anything substantive to the client and keep replies short and spoken.";
 	}
 	// The voice greets before the user has said a word, and "the user's language" is
-	// unknown then: without this, a Czech grandmother is welcomed in English.
+	// unknown then: without this, a Czech grandmother is welcomed in English. First and
+	// absolute, because "follow the user's language" let it drift — into English on a
+	// misheard word, or along with an English sentence in the instructions.
 	if (lang) {
 		const name = new Intl.DisplayNames(["en"], { type: "language" }).of(lang) ?? lang;
-		base += `\n\nSpeak ${name} — that is the language of the person you are talking to — unless they speak to you in another language.\n`;
+		base = `# Language: ${name}, always\n\nYou speak only ${name}. Every word you say is ${name}: greetings, acknowledgements, questions, and super's updates (if one ever arrives in another language, say it in ${name}). Do not switch languages because a word sounded foreign or a name is English; switch only if the user explicitly asks you to speak another language.\n\n${base}`;
 	}
 	// A realtime session cannot be resumed: every dial — including the one after a page
 	// reload two minutes ago — starts from these instructions and nothing else. super, on

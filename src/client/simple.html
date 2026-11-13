@@ -15,13 +15,15 @@
 	</head>
 	<body>
 		<main id="convo" aria-live="polite"></main>
+		<!-- tucked away: for whoever sets the phone up, not for every call -->
+		<label id="voice-pick" hidden><span id="voice-label"></span> <select id="voice-select"></select></label>
 		<div id="hint"></div>
 		<footer>
 			<div id="caption" aria-live="polite"></div>
 			<div id="status" role="status"></div>
 			<div id="controls">
 				<button id="btn-hush" hidden>
-					<span class="icon">🤫</span><span id="hush-label" class="label"></span>
+					<span class="icon">✋</span><span id="hush-label" class="label"></span>
 				</button>
 				<button id="btn-talk" class="idle">
 					<span id="talk-icon" class="icon">📞</span><span id="talk-label" class="label"></span>

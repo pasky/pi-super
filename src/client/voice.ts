@@ -21,6 +21,8 @@ import { nativeCall } from "./native-call.js";
 
 export interface VoiceConfig {
 	enabled: boolean;
+	/** voices a call may ask for (gpt-live only) */
+	voices?: string[];
 	meta?: boolean;
 	provider: "codex" | "openai" | "none" | "local";
 	model: string;
@@ -32,6 +34,10 @@ export type VoiceState = "idle" | "connecting" | "live" | "error";
 
 export interface VoiceApi {
 	config: VoiceConfig | undefined;
+	/** the voice the next dial asks for; undefined = the server's default */
+	preferredVoice: string | undefined;
+	/** the server's voice config (cached) */
+	loadConfig(): Promise<VoiceConfig>;
 	readonly state: VoiceState;
 	start(): Promise<void>;
 	/**
@@ -143,6 +149,8 @@ export function createVoice(meta: MetaApi): VoiceApi {
 
 	const api: VoiceApi = {
 		config: undefined,
+		preferredVoice: undefined,
+		loadConfig,
 		get state() {
 			return state;
 		},
@@ -269,7 +277,7 @@ export function createVoice(meta: MetaApi): VoiceApi {
 			await pc.setLocalDescription(offer);
 			await iceComplete(pc);
 
-			const res = await fetch("/api/voice/offer", {
+			const res = await fetch(api.preferredVoice ? `/api/voice/offer?voice=${encodeURIComponent(api.preferredVoice)}` : "/api/voice/offer", {
 				method: "POST",
 				headers: { "content-type": "application/sdp" },
 				body: pc.localDescription?.sdp ?? offer.sdp ?? "",

@@ -313,6 +313,12 @@ async function main() {
       return box.getBoundingClientRect().bottom - parseFloat(getComputedStyle(box).paddingBottom) - box.lastElementChild.getBoundingClientRect().bottom;
     })(),
     lang: document.documentElement.lang,
+    picker: (() => {
+      const pick = document.getElementById("voice-pick");
+      const r = pick.getBoundingClientRect();
+      const first = document.querySelector("#convo .chat").getBoundingClientRect();
+      return { shown: !pick.hidden && r.width > 0, options: document.getElementById("voice-select").options.length, corner: r.right > innerWidth - 20 && r.top < 40, clear: r.bottom <= first.top };
+    })(),
   }))()`);
 	log("conversation:", JSON.stringify(convo.bubbles));
 
@@ -399,6 +405,8 @@ async function main() {
 		["an empty conversation says hello", fresh.bubbles === 0 && fresh.hint],
 		["the newest words sit right above the buttons", Math.abs(convo.gap) < 30],
 		["a long conversation opens at the newest words, the oldest reachable", long.overflows && long.atBottom && long.first],
+		// the box's own ChatGPT login decides whether there is a voice list at all
+		["a voice picker sits in the corner, clear of the conversation", !convo.picker.shown || (convo.picker.options > 1 && convo.picker.corner && convo.picker.clear)],
 		["the screen speaks the instance's language", convo.lang === "cs" && convo.status === "Klepni na zelené tlačítko a mluv."],
 		["super runs in the project", started.cwd === PROJECT && started.project === PROJECT],
 		["super gets the simple prompt", promptArg.endsWith("simple-meta-prompt.md")],

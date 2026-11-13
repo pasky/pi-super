@@ -271,8 +271,10 @@ test("a call joining a conversation in progress is told to ask super for the cat
 	assert.match(joined, /Never\nask the user to tell you what you missed/);
 
 	// an instance with a language has the voice greet in it before the user has said a word
-	assert.match(voiceInstructions(metaDir, 0, "simple-voice-prompt.md", "cs"), /Speak Czech/);
-	assert.doesNotMatch(fresh, /Speak \w+ — that is/);
+	const czech = voiceInstructions(metaDir, 0, "simple-voice-prompt.md", "cs");
+	assert.ok(czech.startsWith("# Language: Czech, always"), "first, where it cannot be outweighed");
+	assert.match(czech, /You speak only Czech/);
+	assert.doesNotMatch(fresh, /# Language:/);
 
 	// a missing prompt file must still yield usable instructions, not a crash
 	assert.match(voiceInstructions(join(tmpdir(), "pi-super-no-such-dir"), 3), /catch-up/);

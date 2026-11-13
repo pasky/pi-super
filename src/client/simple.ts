@@ -21,7 +21,7 @@ const caption = $("caption");
 const statusLine = $("status");
 const talk = $("btn-talk");
 const hush = $("btn-hush");
-$("hush-label").textContent = T.quiet;
+$("hush-label").textContent = T.stop;
 hint.textContent = T.hint;
 
 /**
@@ -87,7 +87,10 @@ voice.onState = (_s, d) => {
 // understood before super's answer arrives.
 let captionTimer: ReturnType<typeof setTimeout> | undefined;
 voice.onTranscript = (role, text) => {
-	caption.textContent = role === "user" ? `“${text}”` : text;
+	// Only her side: the voice's side is the bubble it is reading out (word for word, per
+	// the voice prompt), and a second copy of it underneath is one too many.
+	if (role !== "user") return;
+	caption.textContent = `“${text}”`;
 	caption.className = role;
 	clearTimeout(captionTimer);
 	captionTimer = setTimeout(() => {
@@ -110,6 +113,33 @@ talk.onclick = () => {
 	void voice.start();
 };
 hush.onclick = () => voice.hush();
+
+/**
+ * The voice's voice. Remembered per phone, and applied by redialling when a call is up,
+ * so it can be auditioned. The conversation survives a redial: it lives in the brain.
+ */
+const voicePick = $("voice-pick");
+const voiceSelect = $<HTMLSelectElement>("voice-select");
+$("voice-label").textContent = T.voice;
+voice.preferredVoice = localStorage.getItem("voice") ?? undefined;
+void voice
+	.loadConfig()
+	.then((cfg) => {
+		const voices = cfg.voices ?? [];
+		if (voices.length < 2) return;
+		const current = voice.preferredVoice && voices.includes(voice.preferredVoice) ? voice.preferredVoice : cfg.voice;
+		for (const v of voices) voiceSelect.append(new Option(v, v, false, v === current));
+		voicePick.hidden = false;
+	})
+	.catch(() => {});
+voiceSelect.onchange = () => {
+	voice.preferredVoice = voiceSelect.value;
+	localStorage.setItem("voice", voiceSelect.value);
+	if (voice.state === "live" || voice.state === "connecting") {
+		voice.stop({ clearError: true });
+		void voice.start();
+	}
+};
 
 /**
  * A redeployed server announces its build; a stale page reloads itself — but never during a

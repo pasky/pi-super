@@ -104,6 +104,19 @@ in English before she has said a word. Without it, the phone's language decides.
 The conversation is a chat, anchored at the bottom: the newest words sit right above the
 call button and the history scrolls upward.
 
+## Two layers, one text
+
+What she hears passes through two models: muaddib (or super) writes the answer, and the
+realtime voice model reads it out. Left to itself the voice retells — shortens, rephrases
+— so the ear and the screen disagree. The simple voice prompt therefore has it read every
+update word for word, since the bubble on screen is that exact text; the voice's own words
+are kept to a brief "moment, let me see". The live caption under the conversation shows
+only her side (what the call heard), never a second copy of what is being read.
+
+A small voice picker sits in the top-right corner (gpt-live's voices; remembered per
+phone; picking one during a call redials with it — the conversation lives in the brain,
+not in the call).
+
 ## The transcript, and why super's text replies are not in it
 
 With gpt-live, a delegation carries the user's own words almost verbatim, so the meta
