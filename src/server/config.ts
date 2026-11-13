@@ -36,6 +36,8 @@ export interface Config {
 	muaddibBin: string;
 	/** where the app is reached from outside (a proxy, Tailscale Funnel), for printed links */
 	publicUrl: string | undefined;
+	/** simple mode's language (screen and the voice's default), e.g. "cs"; else the phone's */
+	lang: string | undefined;
 }
 
 export interface ParsedArgs extends Config {
@@ -85,6 +87,8 @@ Options:
                           while used) and exit. The way into simple mode, which refuses the
                           bearer token; revoke with --remove-passkey <name>
       --public-url <url>  Where the app is reached from outside, for printed links
+      --lang <code>       Simple mode's language (en, cs): its screen, and what the voice
+                          speaks until the user speaks something else (default: the phone's)
   -h, --help              Show this help
 `;
 
@@ -109,6 +113,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		muaddibHome: undefined,
 		muaddibBin: process.env.PI_SUPER_MUADDIB_BIN ?? "muaddib",
 		publicUrl: process.env.PI_SUPER_PUBLIC_URL,
+		lang: process.env.PI_SUPER_LANG,
 		pair: undefined,
 		listPasskeys: false,
 		removePasskey: undefined,
@@ -216,6 +221,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
 				break;
 			case "--pair":
 				cfg.pair = next();
+				break;
+			case "--lang":
+				cfg.lang = next();
 				break;
 			case "--public-url":
 				cfg.publicUrl = next();

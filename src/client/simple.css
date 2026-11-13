@@ -34,11 +34,23 @@ body {
 	position: relative;
 }
 
+/*
+ * A chat, not a document: the newest words sit right above the buttons and the history
+ * grows upward from there. (justify-content: flex-end would do the same but cuts off the
+ * top of an overflowing column; an auto margin on the first child does not.)
+ */
 #convo {
 	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
 	overflow-y: auto;
 	padding: 16px 14px 8px;
 	-webkit-overflow-scrolling: touch;
+}
+
+#convo > :first-child {
+	margin-top: auto;
 }
 
 #hint {
@@ -61,19 +73,21 @@ body {
 }
 
 .chat.user {
+	align-self: flex-end;
 	background: var(--me);
 	border: 2px solid var(--me-edge);
-	margin-left: auto;
 	border-bottom-right-radius: 4px;
 }
 
 .chat.speak {
+	align-self: flex-start;
 	background: var(--super);
 	border: 2px solid var(--super-edge);
 	border-bottom-left-radius: 4px;
 }
 
 .chat.system {
+	align-self: center;
 	color: var(--dim);
 	font-size: 0.85em;
 	text-align: center;

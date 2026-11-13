@@ -386,6 +386,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					supported: secure || rpID === "localhost" || rpID === "127.0.0.1",
 					// the way in is a pairing link, not a passkey prompt
 					pairing: simple,
+					lang: simple ? cfg.lang : undefined,
 					rpID,
 					// which devices the owner enrolled, and when, is nobody else's business:
 					// the lock screen only needs to know that a passkey exists
@@ -646,7 +647,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				const instructions =
 					url.searchParams.get("mode") === "dictation"
 						? dictationInstructions(cfg.metaDir, await screenVocabulary(url))
-						: voiceInstructions(cfg.metaDir, meta.conversationTurns, simple ? "simple-voice-prompt.md" : undefined);
+						: voiceInstructions(cfg.metaDir, meta.conversationTurns, simple ? "simple-voice-prompt.md" : undefined, simple ? cfg.lang : undefined);
 				const result = await negotiateOffer(voice, sdp, instructions);
 				if (!result.ok) {
 					sendJson(res, result.status >= 400 ? result.status : 502, { error: result.error });
@@ -1095,12 +1096,18 @@ function preview(text: string, max = 80): string {
 }
 
 /** Instructions handed to the realtime voice model (server-side, not client-editable). */
-export function voiceInstructions(metaDir: string, priorTurns: number, promptFile = "voice-prompt.md"): string {
+export function voiceInstructions(metaDir: string, priorTurns: number, promptFile = "voice-prompt.md", lang?: string): string {
 	let base: string;
 	try {
 		base = readFileSync(join(metaDir, promptFile), "utf8");
 	} catch {
 		base = "You are the voice of super. Delegate anything substantive to the client and keep replies short and spoken.";
+	}
+	// The voice greets before the user has said a word, and "the user's language" is
+	// unknown then: without this, a Czech grandmother is welcomed in English.
+	if (lang) {
+		const name = new Intl.DisplayNames(["en"], { type: "language" }).of(lang) ?? lang;
+		base += `\n\nSpeak ${name} — that is the language of the person you are talking to — unless they speak to you in another language.\n`;
 	}
 	// A realtime session cannot be resumed: every dial — including the one after a page
 	// reload two minutes ago — starts from these instructions and nothing else. super, on

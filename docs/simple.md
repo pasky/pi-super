@@ -94,6 +94,16 @@ So it is the same binary and the same codebase with a mode flag, not a fork:
 Port, state dir and tmux can be overridden with the usual `-p`, `--state-dir`, `-S/-L`,
 `-s`.
 
+## Language and layout
+
+`--lang cs` (or `PI_SUPER_LANG`) sets the instance's language: every word on the screen,
+the pairing screens included (`src/client/simple-strings.ts`, Czech says "ty"), and the
+voice's language until the user speaks another — otherwise it greets a Czech grandmother
+in English before she has said a word. Without it, the phone's language decides.
+
+The conversation is a chat, anchored at the bottom: the newest words sit right above the
+call button and the history scrolls upward.
+
 ## The transcript, and why super's text replies are not in it
 
 With gpt-live, a delegation carries the user's own words almost verbatim, so the meta

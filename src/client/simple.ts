@@ -6,25 +6,13 @@
  */
 
 import "./simple.css";
-import { gate } from "./auth.js";
+import { authState, gate } from "./auth.js";
 import { type ChatItem, createMeta } from "./meta.js";
+import { simpleStrings } from "./simple-strings.js";
 import { createVoice, type VoiceState } from "./voice.js";
 
-/** Every word on screen, in one place, so the face can be translated in one place. */
-const T = {
-	talk: "Talk",
-	hangUp: "Hang up",
-	quiet: "Quiet",
-	retry: "Try again",
-	ready: "Tap the green button to talk.",
-	connecting: "Connecting…",
-	listening: "I'm listening.",
-	working: "Working on it…",
-	failed: "That didn't work. Tap the button to try again.",
-	hint: "Hello! Tap the green button below and tell me what you need.",
-	unanswered: (text: string) => `I didn't get to finish this — please ask me again:\n“${text}”`,
-	broken: "Something went wrong on my side. Please ask me again.",
-};
+// the instance's language (--lang) is in the auth state, which is reachable before login
+const T = simpleStrings(await authState().then((s) => s.lang).catch(() => undefined));
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 const convo = $("convo");

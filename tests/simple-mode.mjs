@@ -166,7 +166,8 @@ async function main() {
 
 	const server = spawn(
 		"node",
-		["dist/server/index.js", "--simple", PROJECT, "--port", String(PORT), "--state-dir", STATE_DIR, "--pi-bin", shim],
+		// in Czech, like the deployment it guards
+		["dist/server/index.js", "--simple", PROJECT, "--port", String(PORT), "--state-dir", STATE_DIR, "--pi-bin", shim, "--lang", "cs"],
 		{ cwd: new URL("..", import.meta.url).pathname, stdio: ["ignore", "pipe", "pipe"] },
 	);
 	let serverLog = "";
@@ -306,8 +307,27 @@ async function main() {
     bubbles: [...document.querySelectorAll("#convo .chat")].map((n) => n.className + ": " + n.textContent),
     hint: !document.getElementById("hint").hidden,
     status: document.getElementById("status").textContent,
+    // how far the newest words sit above the bottom of the conversation's box
+    gap: (() => {
+      const box = document.getElementById("convo");
+      return box.getBoundingClientRect().bottom - parseFloat(getComputedStyle(box).paddingBottom) - box.lastElementChild.getBoundingClientRect().bottom;
+    })(),
+    lang: document.documentElement.lang,
   }))()`);
 	log("conversation:", JSON.stringify(convo.bubbles));
+
+	// longer than the screen: it opens at the newest words, and the oldest are still reachable
+	for (let i = 0; i < 5; i++) await c.evaluate(`window.piSuper.meta.send("Another question number ${i}.", "voice"); 1`);
+	await wait(1500);
+	const long = await c.evaluate(`(() => {
+    const box = document.getElementById("convo");
+    const atBottom = box.scrollHeight - box.clientHeight - box.scrollTop < 5;
+    box.scrollTop = 0;
+    const first = box.firstElementChild.getBoundingClientRect().top >= box.getBoundingClientRect().top;
+    box.scrollTop = box.scrollHeight;
+    return { overflows: box.scrollHeight > box.clientHeight, atBottom, first };
+  })()`);
+	await c.shot("simple-02b-long");
 
 	// Headless Chrome has no microphone to give, so a tap ends in a failed dial: which is the
 	// state worth seeing anyway — it must say so plainly and offer the retry on the same button.
@@ -336,9 +356,9 @@ async function main() {
 		["the token opens nothing, over HTTP or WebSocket", tokenStatus === 401 && tokenWs === 401],
 		["opening a pairing link spends nothing", opened.every((s) => s === 200) && /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code)],
 		["the connect button signs a device in, once", paired.status === 200 && /^pi_super_sid_/.test(cookie) && reused === 403],
-		["a phone opening its link is asked to connect", /Connect this phone/.test(connect.lock) && connect.button],
-		["an unpaired phone is told to open its link or type its code", /Not connected yet/.test(unpaired.lock) && unpaired.convo === 0],
-		["a wrong code says so", /already been used/.test(wrong)],
+		["a phone opening its link is asked to connect", /Připojit tento telefon/.test(connect.lock) && connect.button],
+		["an unpaired phone is told to open its link or type its code", /není připojený/.test(unpaired.lock) && unpaired.convo === 0],
+		["a wrong code says so", /už byl použitý/.test(wrong)],
 		["a typed code connects a phone", typedCode.length === 8 && !typedIn.lock && typedIn.app],
 		["the instance started its own tmux server, in the project", tmuxSession.status === 0 && tmuxSession.stdout.trim() === PROJECT],
 		["/ serves the simple page", /assets\/simple-[\w-]+\.js/.test(page) && !page.includes('id="term"')],
@@ -355,7 +375,7 @@ async function main() {
 				JSON.stringify([
 					"chat user: Remind me to water the plants.",
 					"chat speak final: I'll remind you at six.",
-					"chat system: I didn't get to finish this — please ask me again:\n“When is the doctor tomorrow?”",
+					"chat system: Tohle jsem nestihl dokončit, zeptej se mě prosím znovu:\n„When is the doctor tomorrow?“",
 				]),
 		],
 		["a conversation has no hello over it", !first.hint],
@@ -374,9 +394,12 @@ async function main() {
 			"a tap dials, and the button says what it will do next",
 			tapped.state !== "idle" &&
 				tapped.cls === tapped.state &&
-				(tapped.state === "error" ? tapped.label === "Try again" && /didn't work/.test(tapped.status) : tapped.label === "Hang up"),
+				(tapped.state === "error" ? tapped.label === "Znovu" && /Nepovedlo se/.test(tapped.status) : tapped.label === "Zavěsit"),
 		],
 		["an empty conversation says hello", fresh.bubbles === 0 && fresh.hint],
+		["the newest words sit right above the buttons", Math.abs(convo.gap) < 30],
+		["a long conversation opens at the newest words, the oldest reachable", long.overflows && long.atBottom && long.first],
+		["the screen speaks the instance's language", convo.lang === "cs" && convo.status === "Klepni na zelené tlačítko a mluv."],
 		["super runs in the project", started.cwd === PROJECT && started.project === PROJECT],
 		["super gets the simple prompt", promptArg.endsWith("simple-meta-prompt.md")],
 	];

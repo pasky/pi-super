@@ -7,6 +7,7 @@
  */
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { nativeApp } from "./native-call.js";
+import { simpleStrings } from "./simple-strings.js";
 
 export interface AuthState {
 	enrolled: boolean;
@@ -16,6 +17,8 @@ export interface AuthState {
 	supported: boolean;
 	/** simple mode: a device gets in by opening a one-time pairing link */
 	pairing?: boolean;
+	/** simple mode's language (--lang) */
+	lang?: string;
 	rpID: string;
 	session?: { label: string; expiresAt: number };
 	credentials: Array<{ id: string; label: string; createdAt: string }>;
@@ -171,6 +174,7 @@ export function gate(): Promise<void> {
 			// deliberate tap here (see server.ts POST /api/auth/pair). Without one, whoever is
 			// holding the phone needs to know what to ask for.
 			if (state.pairing && !state.enrolled) {
+				const T = simpleStrings(state.lang);
 				const linked = pairingCode();
 				const msg = document.createElement("p");
 				const connect = document.createElement("button");
@@ -192,20 +196,20 @@ export function gate(): Promise<void> {
 					void api("/api/auth/pair", { code })
 						.then(() => location.replace(withoutPairing()))
 						.catch((e: Error) => {
-							err.textContent = e.message;
+							err.textContent = T.pairFailed;
 							connect.disabled = false;
 						});
 				};
 				if (linked) {
-					title.textContent = "Welcome";
-					msg.textContent = "Tap the button to connect this phone.";
-					connect.textContent = "Connect this phone";
+					title.textContent = T.welcomeTitle;
+					msg.textContent = T.welcome;
+					connect.textContent = T.connectPhone;
 					connect.onclick = () => pair(linked);
 					card.append(title, msg, connect, err);
 				} else {
-					title.textContent = "Not connected yet";
-					msg.textContent = "Open the link you were sent, or type the code you were given:";
-					connect.textContent = "Connect";
+					title.textContent = T.notConnectedTitle;
+					msg.textContent = T.notConnected;
+					connect.textContent = T.connect;
 					connect.onclick = () => {
 						if (typed.value.trim()) pair(typed.value);
 					};
