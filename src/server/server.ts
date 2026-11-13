@@ -61,7 +61,9 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	function passkeyRequired(): boolean {
 		if (cfg.authMode === "passkey") return true;
 		if (cfg.authMode === "token") return false;
-		return passkeys.enrolled; // auto
+		// Simple mode is meant to face the internet: a paired device (or a passkey) is the way
+		// in, never the bearer token in a link (see PasskeyStore.mintPairing).
+		return passkeys.enrolled || cfg.simpleProject !== undefined; // auto
 	}
 
 	type AuthResult = { ok: true; via: "session" | "token" } | { ok: false; reason: "none" | "passkey-required" };
@@ -292,7 +294,40 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			return;
 		}
 
+		// A pairing link: spent here, before anything else looks at the request.
+		const pair = url.searchParams.get("pair");
+		if (pair !== null && req.method === "GET") {
+			if (!rateLimit(`pair:${req.socket.remoteAddress ?? "?"}`, 10)) {
+				res.writeHead(429, { "content-type": "text/plain; charset=utf-8" }).end("too many attempts, wait a minute\n");
+				return;
+			}
+			const paired = passkeys.redeemPairing(pair, isSecureRequest(req));
+			if (!paired) {
+				log(`auth: dead pairing link from ${clientIp(req)}`);
+				res.writeHead(403, { "content-type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
+				res.end("This link has already been used or has expired. Ask for a new one.\n");
+				return;
+			}
+			log(`auth: paired "${paired.label}" from ${clientIp(req)}`);
+			const clean = new URL(url);
+			clean.searchParams.delete("pair");
+			res.writeHead(302, {
+				"set-cookie": paired.cookie,
+				location: `${clean.pathname}${clean.search}`,
+				"cache-control": "no-store",
+				"referrer-policy": "no-referrer",
+			});
+			res.end();
+			return;
+		}
+
 		const auth = authenticate(req, url);
+		if (auth.ok && auth.via === "session") {
+			// a paired device stays signed in for as long as it keeps being used
+			const session = passkeys.sessionFor(req);
+			const renewed = session && passkeys.renewPaired(session, isSecureRequest(req));
+			if (renewed) res.setHeader("set-cookie", renewed);
+		}
 		if (!auth.ok) {
 			// A login page has to be reachable by someone who cannot log in yet: when passkeys
 			// are the gate, serve the (secret-free) app bundle so it can run the ceremony.
@@ -375,6 +410,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					session: session ? { label: session.label, expiresAt: session.expiresAt } : undefined,
 					canEnroll,
 					supported: secure || rpID === "localhost" || rpID === "127.0.0.1",
+					// the way in is a pairing link, not a passkey prompt
+					pairing: simple,
 					rpID,
 					// which devices the owner enrolled, and when, is nobody else's business:
 					// the lock screen only needs to know that a passkey exists
@@ -600,6 +637,12 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			case "POST /api/voice/offer": {
 				if (!originAllowed(req, cfg.allowedOrigins)) {
 					sendJson(res, 403, { error: "bad origin" });
+					return;
+				}
+				// Every call is minted on the owner's voice subscription. A public instance must
+				// not be a free voice line: a few dials and redials an hour are a person.
+				if (simple && !rateLimit("voice-offer", 30, 3_600_000)) {
+					sendJson(res, 429, { error: "too many calls this hour" });
 					return;
 				}
 				const voice = detectVoiceConfig();

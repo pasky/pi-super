@@ -117,9 +117,29 @@ foreground, and reloads itself — but never during a call.
   because the instance starts its own tmux server inside the unit's cgroup and the default
   would kill every agent at work on each restart. The post-commit hook restarts it along
   with `pi-super.service`.
-* The phone opens the printed URL once (the token becomes a cookie), then "Add to home
-  screen". The simple app has no passkey enrolment button, so it is token-only unless a
-  passkey was enrolled some other way (the lock screen itself does work).
+* A phone gets in through a **one-time pairing link**, never the bearer token (simple mode
+  refuses it, over HTTP and WebSocket alike — the token is a reusable secret in a URL, and
+  wherever such a link ends up is a way in for a year):
+
+  ```sh
+  node dist/server/index.js --muaddib ~/.muaddib-profiles/grandma --pair grandma-phone
+  ```
+
+  prints `<public url>/?pair=…`, good for one device, once, within 24 hours. That device
+  then stays signed in for a year, renewed whenever it is used: she never meets a login
+  screen. `--list-passkeys` shows paired devices, `--remove-passkey grandma-phone` revokes
+  one, `--logout` revokes everything including links not yet opened. An unpaired phone gets
+  a screen telling it to open its link, and nothing else.
+* **Facing the internet.** The muaddib flavour is meant to: there is no shell behind it
+  (the terminal, file, upload and capture routes are closed, and there is no tmux), and the
+  brain is built for hostile public chat rooms, running all its work in a VM sandbox. What
+  a stranger with a stolen device session could still get is her conversation and your
+  bill; the bill is capped by muaddib's `costPolicy` in the profile (per user, over a
+  window) and by a limit of 30 voice-call setups an hour. Pairing redemptions are rate
+  limited too, though a 192-bit code is not guessable anyway. The grandma deployment is
+  reached through Tailscale Funnel (`tailscale funnel --bg --https=10000
+  http://127.0.0.1:8723`), which exposes that one port only; the full pi-super stays
+  tailnet-only.
 * The Android wrapper only needs a URL, so pointing it at the simple instance should give
   the call the same real-phone-call treatment — not yet tried on a device.
 * `npm run test:simple` runs it end to end with a fake meta agent and writes

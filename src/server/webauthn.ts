@@ -12,6 +12,16 @@ import { CHALLENGE_COOKIE, parseCookies, SESSION_COOKIE } from "./auth.js";
 
 export { CHALLENGE_COOKIE, SESSION_COOKIE };
 const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
+/**
+ * A paired device (see mintPairing) stays signed in for a year, renewed while in use: the
+ * person holding it should never meet a login screen. Revocation is the safety valve.
+ */
+const PAIRED_TTL_MS = 365 * 24 * 3600 * 1000;
+/** renew a paired session's expiry (and cookie) at most this often */
+const PAIRED_RENEW_MS = 24 * 3600 * 1000;
+const PAIRING_TTL_MS = 24 * 3600 * 1000;
+/** sessions of paired devices carry this in place of a credential id */
+const PAIRED = "paired:";
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 /** login options are mintable by anyone who can reach us; bound the memory they cost */
 const MAX_CHALLENGES = 64;
@@ -46,6 +56,8 @@ export interface Session {
 interface StoreFile {
 	credentials: StoredCredential[];
 	sessions: Session[];
+	/** one-time pairing codes, hashed: the file must not hold a way in */
+	pairings?: Array<{ hash: string; label: string; expiresAt: number }>;
 }
 
 /**
@@ -84,6 +96,7 @@ export class PasskeyStore {
 			this.data = {
 				credentials: parsed.credentials ?? [],
 				sessions: (parsed.sessions ?? []).filter((s) => s.expiresAt > Date.now()),
+				pairings: (parsed.pairings ?? []).filter((p) => p.expiresAt > Date.now()),
 			};
 			this.loadedSig = this.signature();
 		} catch {
@@ -134,17 +147,79 @@ export class PasskeyStore {
 
 	removeCredential(id: string): boolean {
 		this.syncFromDisk();
-		const before = this.data.credentials.length;
+		const before = this.data.credentials.length + this.data.sessions.length;
 		this.data.credentials = this.data.credentials.filter((c) => c.id !== id && c.label !== id);
-		this.data.sessions = this.data.sessions.filter((s) => this.data.credentials.some((c) => c.id === s.credentialId));
+		// a paired device has no credential: it goes by its label
+		this.data.sessions = this.data.sessions.filter((s) =>
+			s.credentialId.startsWith(PAIRED)
+				? s.label !== id
+				: this.data.credentials.some((c) => c.id === s.credentialId),
+		);
 		this.save();
-		return this.data.credentials.length !== before;
+		return this.data.credentials.length + this.data.sessions.length !== before;
 	}
 
+	/** `--logout` evicts everyone, and that includes a pairing link still in the post. */
 	revokeAllSessions(): void {
 		this.syncFromDisk();
 		this.data.sessions = [];
+		this.data.pairings = [];
 		this.save();
+	}
+
+	get pairedDevices(): Session[] {
+		this.syncFromDisk();
+		return this.data.sessions.filter((s) => s.credentialId.startsWith(PAIRED) && s.expiresAt > Date.now());
+	}
+
+	// ------------------------------------------------------------------ pairing
+
+	/**
+	 * A one-time link that signs one device in for good (simple mode's way in, docs/simple.md).
+	 *
+	 * The bearer token is a reusable secret in a URL, so wherever the link ends up — browser
+	 * history, a screenshot, a forwarded message — is a way in for as long as the token
+	 * lives. A pairing code is spent by the first device that opens it and expires in a day
+	 * if nobody does, so the link is worthless the moment it has done its job. Minted from
+	 * the command line (a second process), hence kept in the file, and only as a hash.
+	 */
+	mintPairing(label: string): string {
+		this.syncFromDisk();
+		const code = randomBytes(24).toString("base64url");
+		const now = Date.now();
+		this.data.pairings = (this.data.pairings ?? []).filter((p) => p.expiresAt > now);
+		this.data.pairings.push({ hash: hashCode(code), label, expiresAt: now + PAIRING_TTL_MS });
+		this.save();
+		return code;
+	}
+
+	/** Spend a pairing code on a session of the device's own. Single use, whatever happens. */
+	redeemPairing(code: string, secure: boolean): { cookie: string; label: string } | undefined {
+		this.syncFromDisk();
+		const hash = hashCode(code);
+		const entry = (this.data.pairings ?? []).find((p) => p.hash === hash);
+		if (!entry) return undefined;
+		this.data.pairings = (this.data.pairings ?? []).filter((p) => p !== entry);
+		this.save();
+		if (entry.expiresAt < Date.now()) return undefined;
+		const sid = this.newSession(`${PAIRED}${entry.label}`, entry.label, PAIRED_TTL_MS);
+		return { cookie: this.sessionCookie(sid, secure, PAIRED_TTL_MS), label: entry.label };
+	}
+
+	/**
+	 * Keep a paired device signed in while it is being used. Returns a fresh cookie when the
+	 * expiry moved (at most daily), for the caller to send along with whatever it answers.
+	 */
+	renewPaired(session: Session, secure: boolean): string | undefined {
+		if (!session.credentialId.startsWith(PAIRED)) return undefined;
+		const now = Date.now();
+		if (session.expiresAt - now > PAIRED_TTL_MS - PAIRED_RENEW_MS) return undefined;
+		this.syncFromDisk();
+		const stored = this.data.sessions.find((s) => s.id === session.id);
+		if (!stored) return undefined;
+		stored.expiresAt = now + PAIRED_TTL_MS;
+		this.save();
+		return this.sessionCookie(stored.id, secure, PAIRED_TTL_MS);
 	}
 
 	/** Log out one browser, not the household. */
@@ -165,7 +240,7 @@ export class PasskeyStore {
 
 	// ----------------------------------------------------------------- sessions
 
-	private newSession(credentialId: string, label: string): string {
+	private newSession(credentialId: string, label: string, ttlMs = SESSION_TTL_MS): string {
 		this.syncFromDisk();
 		const id = randomBytes(32).toString("base64url");
 		this.data.sessions = this.data.sessions.filter((s) => s.expiresAt > Date.now());
@@ -174,7 +249,7 @@ export class PasskeyStore {
 			credentialId,
 			label,
 			createdAt: Date.now(),
-			expiresAt: Date.now() + SESSION_TTL_MS,
+			expiresAt: Date.now() + ttlMs,
 		});
 		this.save();
 		return id;
@@ -251,10 +326,10 @@ export class PasskeyStore {
 		return undefined;
 	}
 
-	sessionCookie(id: string, secure: boolean): string {
+	sessionCookie(id: string, secure: boolean, ttlMs = SESSION_TTL_MS): string {
 		// Lax, not Strict: navigations from other apps (QR scanner, chat link) are cross-site
 		// in Chrome and Strict would hide the session on them, showing a spurious login page.
-		const flags = ["HttpOnly", secure ? "Secure" : "", "SameSite=Lax", "Path=/", `Max-Age=${SESSION_TTL_MS / 1000}`]
+		const flags = ["HttpOnly", secure ? "Secure" : "", "SameSite=Lax", "Path=/", `Max-Age=${ttlMs / 1000}`]
 			.filter(Boolean)
 			.join("; ");
 		return `${SESSION_COOKIE}=${id}; ${flags}`;
@@ -442,4 +517,8 @@ export function rpIdFor(req: IncomingMessage): { rpID: string; origin: string; s
 	const proto = forwarded || (secure ? "https" : "http");
 	const rpID = host.split(":")[0] ?? "localhost";
 	return { rpID, origin: `${proto}://${host}`, secure: proto === "https" };
+}
+
+function hashCode(code: string): string {
+	return createHash("sha256").update(code).digest("base64url");
 }

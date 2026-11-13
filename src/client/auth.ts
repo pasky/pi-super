@@ -14,6 +14,8 @@ export interface AuthState {
 	authenticated: boolean;
 	canEnroll: boolean;
 	supported: boolean;
+	/** simple mode: a device gets in by opening a one-time pairing link */
+	pairing?: boolean;
 	rpID: string;
 	session?: { label: string; expiresAt: number };
 	credentials: Array<{ id: string; label: string; createdAt: string }>;
@@ -157,6 +159,17 @@ export function gate(): Promise<void> {
 			card.className = "lock-card";
 			const title = document.createElement("h1");
 			title.textContent = "pi-super";
+			// Simple mode without a passkey on file: nothing on this screen could let anyone
+			// in, and whoever is holding the phone needs to know what to ask for.
+			if (state.pairing && !state.enrolled) {
+				title.textContent = "Not connected yet";
+				const msg = document.createElement("p");
+				msg.textContent = "This phone is not connected. Open the link you were sent to connect it.";
+				card.append(title, msg);
+				overlay.append(card);
+				document.body.append(overlay);
+				return;
+			}
 			const msg = document.createElement("p");
 			msg.textContent = state.supported
 				? "Unlock with your passkey."

@@ -88,7 +88,8 @@ worktrees, handled transparently behind the scenes).
 conversation: one big button to call, the conversation in large type, no terminal, no
 windows, no typing. Its super works in that one directory only, with its own token, its
 own memory and its own tmux server, so it can run next to your own pi-super without either
-seeing the other. With `--muaddib <profile>` the brain is a sandboxed
+seeing the other. Phones get in through one-time pairing links (`--pair <name>`), so it
+can face the internet. With `--muaddib <profile>` the brain is a sandboxed
 [muaddib](https://github.com/pasky/muaddib) instead. See [docs/simple.md](docs/simple.md).
 
 ## Quick start
@@ -158,6 +159,7 @@ already handed out — `--remove-passkey` / `--logout` take effect within second
 --auth passkey   require one even before enrolment (locks you out; for recovery use --auth token)
 --allow-token    keep accepting the token alongside passkeys (scripts, CI)
 --list-passkeys / --remove-passkey <label> / --logout
+--pair <name>    one-time link that signs one device in for a year (simple mode's way in)
 ```
 
 In the Android wrapper, unlocking happens in a browser and the session is handed back to

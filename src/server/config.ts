@@ -34,6 +34,8 @@ export interface Config {
 	muaddibHome: string | undefined;
 	/** `muaddib` executable or its dist/app/main.js */
 	muaddibBin: string;
+	/** where the app is reached from outside (a proxy, Tailscale Funnel), for printed links */
+	publicUrl: string | undefined;
 }
 
 export interface ParsedArgs extends Config {
@@ -43,6 +45,8 @@ export interface ParsedArgs extends Config {
 	listPasskeys: boolean;
 	removePasskey: string | undefined;
 	logout: boolean;
+	/** mint a one-time pairing link for a device with this name, print it and exit */
+	pair: string | undefined;
 }
 
 const HELP = `pi-super — mobile meta-interface to an existing tmux server
@@ -68,7 +72,7 @@ Options:
       --allow-token       Keep accepting the bearer token alongside passkeys
       --list-passkeys     List enrolled passkeys and exit
       --remove-passkey <id|label>
-                          Remove an enrolled passkey and exit
+                          Remove an enrolled passkey or a paired device and exit
       --logout            Revoke all passkey sessions and exit
       --reset-token       Generate a fresh access token and exit
       --url               Print the access URL and exit
@@ -77,6 +81,10 @@ Options:
       --muaddib <home>    Simple mode, with a muaddib child as the brain instead of super:
                           <home> is its MUADDIB_HOME (config.json with the ipc room)
       --muaddib-bin <p>   muaddib executable or dist/app/main.js (default: muaddib)
+      --pair <name>       Print a one-time link that signs one device in for a year (renewed
+                          while used) and exit. The way into simple mode, which refuses the
+                          bearer token; revoke with --remove-passkey <name>
+      --public-url <url>  Where the app is reached from outside, for printed links
   -h, --help              Show this help
 `;
 
@@ -100,6 +108,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		simpleProject: undefined,
 		muaddibHome: undefined,
 		muaddibBin: process.env.PI_SUPER_MUADDIB_BIN ?? "muaddib",
+		publicUrl: process.env.PI_SUPER_PUBLIC_URL,
+		pair: undefined,
 		listPasskeys: false,
 		removePasskey: undefined,
 		logout: false,
@@ -203,6 +213,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
 				if (cfg.simpleProject) throw new Error("--simple and --muaddib are alternatives");
 				cfg.muaddibHome = resolve(next());
 				cfg.simpleProject = cfg.muaddibHome;
+				break;
+			case "--pair":
+				cfg.pair = next();
+				break;
+			case "--public-url":
+				cfg.publicUrl = next();
 				break;
 			case "--muaddib-bin":
 				cfg.muaddibBin = resolve(next());

@@ -9,6 +9,8 @@ WorkingDirectory=%h/projects/hai/pi-super
 # --simple <dir>. Edit here or with `systemctl --user edit pi-super-simple`.
 Environment=PI_SUPER_MUADDIB_HOME=%h/.muaddib-profiles/grandma
 Environment=PI_SUPER_MUADDIB_BIN=%h/projects/hai/muaddib/dist/app/main.js
+# Where phones reach it (here: Tailscale Funnel), for the links --pair prints.
+Environment=PI_SUPER_PUBLIC_URL=https://machine.taila84aa1.ts.net:10000/
 ExecStart=/bin/bash -lc 'exec node dist/server/index.js --muaddib "$PI_SUPER_MUADDIB_HOME"'
 # Only pi-super gets the SIGTERM; it stops muaddib itself, gracefully (up to 20s while
 # muaddib closes its sandbox VMs), and systemd waits for the whole cgroup to empty before

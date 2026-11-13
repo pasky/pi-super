@@ -36,12 +36,19 @@ async function main(): Promise<void> {
 		const store = new PasskeyStore(args.stateDir);
 		// same rule the startup banner uses: in `passkey` mode the token opens nothing at
 		// all, enrolled or not
-		const tokenUsable = args.authMode === "token" || args.allowToken || (args.authMode === "auto" && !store.enrolled);
+		const tokenUsable = tokenOpensApp(args, store);
 		process.stdout.write(
 			tokenUsable
 				? `http://${args.host}:${args.port}/?token=${token}\n`
 				: `http://${args.host}:${args.port}/\n# passkey unlock — the token no longer opens the app (--allow-token to keep it working)\n`,
 		);
+		return;
+	}
+
+	if (args.pair) {
+		const code = new PasskeyStore(args.stateDir).mintPairing(args.pair);
+		const base = (args.publicUrl ?? `http://${args.host}:${args.port}`).replace(/\/+$/, "");
+		process.stdout.write(`${base}/?pair=${code}\n# one device, once, within 24 hours: it then stays signed in as "${args.pair}"\n`);
 		return;
 	}
 
@@ -59,6 +66,9 @@ async function main(): Promise<void> {
 			if (store.credentials.length === 0) process.stdout.write("no passkeys enrolled\n");
 			for (const c of store.credentials) {
 				process.stdout.write(`${c.label}\t${c.id.slice(0, 16)}…\tadded ${c.createdAt}\tlast used ${c.lastUsedAt ?? "never"}\n`);
+			}
+			for (const s of store.pairedDevices) {
+				process.stdout.write(`${s.label}\tpaired device\tsince ${new Date(s.createdAt).toISOString()}\tuntil ${new Date(s.expiresAt).toISOString()}\n`);
 			}
 		}
 		return;
@@ -79,13 +89,18 @@ async function main(): Promise<void> {
 		if (cfg.muaddibHome) process.stdout.write(`  simple mode: voice-only chat, muaddib in ${cfg.muaddibHome}\n`);
 		else if (cfg.simpleProject) process.stdout.write(`  simple mode: voice-only chat, super works in ${cfg.simpleProject}\n`);
 		const store = new PasskeyStore(cfg.stateDir);
-		const tokenUsable = cfg.authMode === "token" || cfg.allowToken || (cfg.authMode === "auto" && !store.enrolled);
+		const tokenUsable = tokenOpensApp(cfg, store);
 		process.stdout.write(
 			tokenUsable
 				? `  open: http://${displayHost(cfg.host)}:${cfg.port}/?token=${token}\n`
 				: `  open: http://${displayHost(cfg.host)}:${cfg.port}/ (passkey unlock)\n`,
 		);
-		if (store.enrolled && cfg.authMode !== "token") {
+		if (cfg.simpleProject && !tokenUsable) {
+			process.stdout.write(
+				`  a device gets in through a one-time link: node ${process.argv.slice(1).join(" ")} --pair <name>\n` +
+					`  paired: ${store.pairedDevices.map((s) => s.label).join(", ") || "none yet"}\n`,
+			);
+		} else if (store.enrolled && cfg.authMode !== "token") {
 			process.stdout.write(
 				`  passkey required (${store.credentials.length} enrolled${cfg.allowToken ? ", token still accepted" : ""})\n`,
 			);
@@ -102,6 +117,15 @@ async function main(): Promise<void> {
 	};
 	process.on("SIGINT", shutdown);
 	process.on("SIGTERM", shutdown);
+}
+
+/** Same rule as server.ts's passkeyRequired(): does the bearer token alone open the app? */
+function tokenOpensApp(
+	cfg: { authMode: string; allowToken: boolean; simpleProject?: string },
+	store: PasskeyStore,
+): boolean {
+	if (cfg.authMode === "token" || cfg.allowToken) return true;
+	return cfg.authMode === "auto" && !store.enrolled && !cfg.simpleProject;
 }
 
 async function prepareTmux(cfg: { socketArgs: string[]; simpleProject?: string; baseSession?: string }): Promise<void> {

@@ -776,6 +776,47 @@ test("a second process's revocation is honoured, not overwritten", async () => {
 	assert.equal(new PasskeyStore(dir).credentials.length, 0);
 });
 
+test("a pairing link signs in one device for a year, renewed while used, revocable", async () => {
+	const { PasskeyStore } = await import("../dist/server/webauthn.js");
+	const dir = tempDir("pi-super-pairing-");
+	// minted by the CLI, redeemed by the server: two processes, one file
+	const code = new PasskeyStore(dir).mintPairing("grandma-phone");
+	assert.ok(!readFileSync(join(dir, "passkeys.json"), "utf8").includes(code), "only a hash is on disk");
+	const server = new PasskeyStore(dir);
+	const paired = server.redeemPairing(code, true);
+	assert.match(paired.cookie, /Max-Age=31536000/);
+	assert.equal(server.redeemPairing(code, true), undefined, "single use");
+	const req = { headers: { cookie: paired.cookie.split(";")[0] } };
+	const session = server.sessionFor(req);
+	assert.equal(session.label, "grandma-phone");
+	assert.deepEqual(server.pairedDevices.map((s) => s.label), ["grandma-phone"]);
+	assert.equal(server.renewPaired(session, true), undefined, "fresh: nothing to renew");
+
+	// a day of use later the expiry moves, and the browser gets the cookie to match
+	const file = join(dir, "passkeys.json");
+	const data = JSON.parse(readFileSync(file, "utf8"));
+	data.sessions[0].expiresAt -= 2 * 24 * 3600 * 1000;
+	writeFileSync(file, JSON.stringify(data));
+	const aged = server.sessionFor(req);
+	const agedExpiry = aged.expiresAt;
+	assert.match(server.renewPaired(aged, true) ?? "", /Max-Age=31536000/);
+	assert.ok(new PasskeyStore(dir).sessionFor(req).expiresAt > agedExpiry + 24 * 3600 * 1000, "renewed on disk");
+
+	// a link nobody opened in time is dead
+	const late = server.mintPairing("late");
+	const stale = JSON.parse(readFileSync(file, "utf8"));
+	stale.pairings[0].expiresAt = Date.now() - 1;
+	writeFileSync(file, JSON.stringify(stale));
+	assert.equal(server.redeemPairing(late, true), undefined);
+
+	// revoked by name from the command line (another process), and --logout kills links in flight
+	assert.equal(new PasskeyStore(dir).removeCredential("grandma-phone"), true);
+	assert.equal(server.sessionFor(req), undefined);
+	const pending = server.mintPairing("pending");
+	new PasskeyStore(dir).revokeAllSessions();
+	assert.equal(server.redeemPairing(pending, true), undefined);
+});
+
 test("one session logs out without evicting the others", async () => {
 	const { PasskeyStore } = await import("../dist/server/webauthn.js");
 	const dir = tempDir("pi-super-pk2-");

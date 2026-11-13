@@ -145,10 +145,10 @@ async function cdp(url) {
 }
 
 /** Does a WebSocket upgrade to `path` get through? Resolves to the HTTP status it got. */
-function upgradeStatus(path, token) {
+function upgradeStatus(path, headers) {
 	return new Promise((resolve) => {
 		const ws = new WebSocket(`ws://127.0.0.1:${PORT}${path}`, {
-			headers: { authorization: `Bearer ${token}`, origin: `http://127.0.0.1:${PORT}` },
+			headers: { ...headers, origin: `http://127.0.0.1:${PORT}` },
 		});
 		ws.once("open", () => {
 			ws.close();
@@ -166,7 +166,7 @@ async function main() {
 
 	const server = spawn(
 		"node",
-		["dist/server/index.js", "--simple", PROJECT, "--port", String(PORT), "--state-dir", STATE_DIR, "--pi-bin", shim, "--auth", "token"],
+		["dist/server/index.js", "--simple", PROJECT, "--port", String(PORT), "--state-dir", STATE_DIR, "--pi-bin", shim],
 		{ cwd: new URL("..", import.meta.url).pathname, stdio: ["ignore", "pipe", "pipe"] },
 	);
 	let serverLog = "";
@@ -176,7 +176,22 @@ async function main() {
 	for (let i = 0; i < 40 && !serverLog.includes("listening"); i++) await wait(250);
 	if (!serverLog.includes("listening")) throw new Error(`server did not start:\n${serverLog}`);
 	const token = readFileSync(join(STATE_DIR, "token"), "utf8").trim();
-	const auth = { authorization: `Bearer ${token}` };
+	// The way in is a one-time pairing link, minted from the command line; the token is not.
+	const pairLink = () => {
+		const out = spawnSync(
+			"node",
+			["dist/server/index.js", "--simple", PROJECT, "--state-dir", STATE_DIR, "--pair", "test-phone", "--public-url", `http://127.0.0.1:${PORT}/`],
+			{ cwd: new URL("..", import.meta.url).pathname, encoding: "utf8" },
+		);
+		return out.stdout.split("\n")[0];
+	};
+	const tokenStatus = (await fetch(`http://127.0.0.1:${PORT}/api/voice/config`, { headers: { authorization: `Bearer ${token}` } })).status;
+	const tokenWs = await upgradeStatus("/ws/meta", { authorization: `Bearer ${token}` });
+	const link = pairLink();
+	const paired = await fetch(link, { redirect: "manual" });
+	const cookie = (paired.headers.get("set-cookie") ?? "").split(";")[0];
+	const reused = (await fetch(link, { redirect: "manual" })).status;
+	const auth = { cookie };
 	const get = (path, init = {}) => fetch(`http://127.0.0.1:${PORT}${path}`, { ...init, headers: { ...auth, ...init.headers } });
 
 	const tmuxSession = spawnSync("tmux", ["-L", SOCKET, "display-message", "-p", "-t", basename(PROJECT), "#{pane_current_path}"], {
@@ -191,8 +206,8 @@ async function main() {
 	}
 	closed["POST /api/upload"] = (await get("/api/upload", { method: "POST", headers: { origin: `http://127.0.0.1:${PORT}` }, body: "x" })).status;
 	const voiceConfig = (await get("/api/voice/config")).status;
-	const termWs = await upgradeStatus("/ws?cols=80&rows=24", token);
-	const metaWs = await upgradeStatus("/ws/meta", token);
+	const termWs = await upgradeStatus("/ws?cols=80&rows=24", auth);
+	const metaWs = await upgradeStatus("/ws/meta", auth);
 
 	const chrome = spawn(
 		CHROME,
@@ -227,7 +242,12 @@ async function main() {
 	await c.send("Emulation.setDeviceMetricsOverride", { ...DEVICE, screenWidth: DEVICE.width, screenHeight: DEVICE.height });
 	await c.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
 
+	// a phone nobody has paired gets told what to ask for, and nothing else
 	await c.send("Page.navigate", { url: `http://127.0.0.1:${PORT}/?token=${token}&debug=1` });
+	await wait(2000);
+	await c.shot("simple-00-unpaired");
+	const unpaired = await c.evaluate(`({ lock: document.getElementById("lock")?.textContent ?? "", convo: document.querySelectorAll("#convo .chat").length })`);
+	await c.send("Page.navigate", { url: `${pairLink()}&debug=1` });
 	await wait(2500);
 	await c.shot("simple-01-resumed");
 	const first = await c.evaluate(`(() => {
@@ -278,6 +298,9 @@ async function main() {
 	const promptArg = started.argv[started.argv.indexOf("--append-system-prompt") + 1] ?? "";
 
 	const checks = [
+		["the token opens nothing, over HTTP or WebSocket", tokenStatus === 401 && tokenWs === 401],
+		["a pairing link signs a device in, once", paired.status === 302 && paired.headers.get("location") === "/" && /^pi_super_sid_/.test(cookie) && reused === 403],
+		["an unpaired phone is told to open its link", /Not connected yet/.test(unpaired.lock) && unpaired.convo === 0],
 		["the instance started its own tmux server, in the project", tmuxSession.status === 0 && tmuxSession.stdout.trim() === PROJECT],
 		["/ serves the simple page", /assets\/simple-[\w-]+\.js/.test(page) && !page.includes('id="term"')],
 		["deep links fall back to the simple page", /assets\/simple-[\w-]+\.js/.test(fallback)],
@@ -325,7 +348,7 @@ async function main() {
 	}
 	if (failed) log("details:", JSON.stringify({ closed, termWs, metaWs, first, started, tmux: tmuxSession.stdout + tmuxSession.stderr }));
 	if (!KEEP) await cleanup();
-	else log(`kept: http://127.0.0.1:${PORT}/?token=${token}`);
+	else log(`kept: ${pairLink()}`);
 	process.exit(failed === 0 ? 0 : 1);
 }
 
