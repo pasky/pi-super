@@ -780,16 +780,23 @@ test("a pairing link signs in one device for a year, renewed while used, revocab
 	const { PasskeyStore } = await import("../dist/server/webauthn.js");
 	const dir = tempDir("pi-super-pairing-");
 	// minted by the CLI, redeemed by the server: two processes, one file
-	const code = new PasskeyStore(dir).mintPairing("grandma-phone");
-	assert.ok(!readFileSync(join(dir, "passkeys.json"), "utf8").includes(code), "only a hash is on disk");
+	const { code, short } = new PasskeyStore(dir).mintPairing("grandma-phone");
+	assert.match(short, /^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/);
+	for (const secret of [code, short, short.replace("-", "")]) {
+		assert.ok(!readFileSync(join(dir, "passkeys.json"), "utf8").includes(secret), "only hashes are on disk");
+	}
 	const server = new PasskeyStore(dir);
 	const paired = server.redeemPairing(code, true);
 	assert.match(paired.cookie, /Max-Age=31536000/);
 	assert.equal(server.redeemPairing(code, true), undefined, "single use");
+	assert.equal(server.redeemPairing(short, true), undefined, "...and the typed code is the same pairing");
+	// typed: any case, any spacing
+	const typed = server.mintPairing("typed-phone").short;
+	assert.equal(server.redeemPairing(` ${typed.toLowerCase().replace("-", " ")} `, true).label, "typed-phone");
 	const req = { headers: { cookie: paired.cookie.split(";")[0] } };
 	const session = server.sessionFor(req);
 	assert.equal(session.label, "grandma-phone");
-	assert.deepEqual(server.pairedDevices.map((s) => s.label), ["grandma-phone"]);
+	assert.deepEqual(server.pairedDevices.map((s) => s.label), ["grandma-phone", "typed-phone"]);
 	assert.equal(server.renewPaired(session, true), undefined, "fresh: nothing to renew");
 
 	// a day of use later the expiry moves, and the browser gets the cookie to match
@@ -803,7 +810,7 @@ test("a pairing link signs in one device for a year, renewed while used, revocab
 	assert.ok(new PasskeyStore(dir).sessionFor(req).expiresAt > agedExpiry + 24 * 3600 * 1000, "renewed on disk");
 
 	// a link nobody opened in time is dead
-	const late = server.mintPairing("late");
+	const late = server.mintPairing("late").code;
 	const stale = JSON.parse(readFileSync(file, "utf8"));
 	stale.pairings[0].expiresAt = Date.now() - 1;
 	writeFileSync(file, JSON.stringify(stale));
@@ -812,7 +819,7 @@ test("a pairing link signs in one device for a year, renewed while used, revocab
 	// revoked by name from the command line (another process), and --logout kills links in flight
 	assert.equal(new PasskeyStore(dir).removeCredential("grandma-phone"), true);
 	assert.equal(server.sessionFor(req), undefined);
-	const pending = server.mintPairing("pending");
+	const pending = server.mintPairing("pending").code;
 	new PasskeyStore(dir).revokeAllSessions();
 	assert.equal(server.redeemPairing(pending, true), undefined);
 });

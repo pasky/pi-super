@@ -365,7 +365,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		// Public ceremonies are cheap to ask for and not cheap to serve; a peer that can reach
 		// us must not be able to spin them (or the log) at will.
 		if (route.endsWith("/options") || route.endsWith("/verify") || route === "POST /api/auth/pair") {
-			if (!rateLimit(req.socket.remoteAddress ?? "?")) {
+			// a typed pairing code is short enough that guessing must stay slow (webauthn.ts)
+			if (!rateLimit(req.socket.remoteAddress ?? "?") || (route === "POST /api/auth/pair" && !rateLimit("pair", 10))) {
 				sendJson(res, 429, { error: "too many auth attempts, wait a minute" });
 				return;
 			}
@@ -456,7 +457,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				if (!paired) {
 					const shown = typeof code === "string" ? `${code.slice(0, 4)}… (${code.length} chars)` : typeof code;
 					log(`auth: dead pairing link ${shown} from ${clientIp(req)}`);
-					sendJson(res, 403, { error: "This link has already been used or has expired. Ask for a new one." });
+					sendJson(res, 403, { error: "That link or code has already been used, has expired, or was mistyped. Ask for a new one if it keeps failing." });
 					return;
 				}
 				log(`auth: paired "${paired.label}" from ${clientIp(req)}`);

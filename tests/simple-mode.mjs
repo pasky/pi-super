@@ -185,6 +185,14 @@ async function main() {
 		);
 		return out.stdout.split("\n")[0];
 	};
+	const pairCode = () => {
+		const out = spawnSync(
+			"node",
+			["dist/server/index.js", "--simple", PROJECT, "--state-dir", STATE_DIR, "--pair", "typed-phone"],
+			{ cwd: new URL("..", import.meta.url).pathname, encoding: "utf8" },
+		);
+		return /^code: (\S+)/m.exec(out.stdout)?.[1] ?? "";
+	};
 	const tokenStatus = (await fetch(`http://127.0.0.1:${PORT}/api/voice/config`, { headers: { authorization: `Bearer ${token}` } })).status;
 	const tokenWs = await upgradeStatus("/ws/meta", { authorization: `Bearer ${token}` });
 	// Opening a link spends nothing (link previews and scanners open it first); the page's
@@ -257,6 +265,19 @@ async function main() {
 	await wait(2000);
 	await c.shot("simple-00-unpaired");
 	const unpaired = await c.evaluate(`({ lock: document.getElementById("lock")?.textContent ?? "", convo: document.querySelectorAll("#convo .chat").length })`);
+	// a typed code (lower case, no dash) connects a phone too; a wrong one says so
+	await c.evaluate(`document.getElementById("pair-code").value = "WRNG-CODE"; document.getElementById("btn-pair").click(); 1`);
+	await wait(800);
+	const wrong = await c.evaluate(`document.querySelector("#lock .err")?.textContent ?? ""`);
+	const typedCode = pairCode().replace("-", "").toLowerCase();
+	await c.evaluate(`document.getElementById("pair-code").value = ${JSON.stringify("")} + "${typedCode}"; 1`);
+	await c.shot("simple-00-typed");
+	await c.evaluate(`document.getElementById("btn-pair").click(); 1`);
+	await wait(2000);
+	const typedIn = await c.evaluate(`({ lock: !!document.getElementById("lock"), app: !!window.piSuper })`);
+	// sign this browser out again, so the link below is tried on an unpaired phone
+	await c.send("Network.enable");
+	await c.send("Network.clearBrowserCookies");
 	await c.send("Page.navigate", { url: `${pairLink()}&debug=1` });
 	await wait(2000);
 	await c.shot("simple-00-connect");
@@ -316,7 +337,9 @@ async function main() {
 		["opening a pairing link spends nothing", opened.every((s) => s === 200)],
 		["the connect button signs a device in, once", paired.status === 200 && /^pi_super_sid_/.test(cookie) && reused === 403],
 		["a phone opening its link is asked to connect", /Connect this phone/.test(connect.lock) && connect.button],
-		["an unpaired phone is told to open its link", /Not connected yet/.test(unpaired.lock) && unpaired.convo === 0],
+		["an unpaired phone is told to open its link or type its code", /Not connected yet/.test(unpaired.lock) && unpaired.convo === 0],
+		["a wrong code says so", /already been used/.test(wrong)],
+		["a typed code connects a phone", typedCode.length === 8 && !typedIn.lock && typedIn.app],
 		["the instance started its own tmux server, in the project", tmuxSession.status === 0 && tmuxSession.stdout.trim() === PROJECT],
 		["/ serves the simple page", /assets\/simple-[\w-]+\.js/.test(page) && !page.includes('id="term"')],
 		["deep links fall back to the simple page", /assets\/simple-[\w-]+\.js/.test(fallback)],

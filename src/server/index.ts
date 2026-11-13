@@ -46,9 +46,13 @@ async function main(): Promise<void> {
 	}
 
 	if (args.pair) {
-		const code = new PasskeyStore(args.stateDir).mintPairing(args.pair);
+		const { code, short } = new PasskeyStore(args.stateDir).mintPairing(args.pair);
 		const base = (args.publicUrl ?? `http://${args.host}:${args.port}`).replace(/\/+$/, "");
-		process.stdout.write(`${base}/?pair=${code}\n# one device, once, within 24 hours: it then stays signed in as "${args.pair}"\n`);
+		process.stdout.write(
+			`${base}/?pair=${code}\n` +
+				`code: ${short}   (or open ${base}/ and type it in)\n` +
+				`# one device, once, within 24 hours: it then stays signed in as "${args.pair}"\n`,
+		);
 		return;
 	}
 

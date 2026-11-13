@@ -125,7 +125,10 @@ foreground, and reloads itself — but never during a call.
   node dist/server/index.js --muaddib ~/.muaddib-profiles/grandma --pair grandma-phone
   ```
 
-  prints `<public url>/?pair=…`, good for one device, once, within 24 hours. Opening the
+  prints `<public url>/?pair=…` plus the same pairing as an 8-character code (`ABCD-EFGH`)
+  for when a link does not survive the trip — read off a wrapping terminal, dictated over
+  the phone: type it on the "Not connected" screen. Good for one device, once, within 24
+  hours; typed attempts are rate limited to 10 a minute for everyone together. Opening the
   link spends nothing — messengers, mail scanners and the browser's safety checks fetch a
   link before the person does (Google did, three times, on the first try) — the page asks
   for a tap on "Connect this phone", and that POST is what redeems it. The device then

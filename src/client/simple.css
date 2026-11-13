@@ -202,6 +202,22 @@ footer {
 	color: var(--dim);
 }
 
+#pair-code {
+	display: block;
+	width: 100%;
+	box-sizing: border-box;
+	margin: 0 0 16px;
+	padding: 14px;
+	border: 2px solid var(--dim);
+	border-radius: 12px;
+	font: 600 28px/1.2 ui-monospace, monospace;
+	text-align: center;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+	background: #fff;
+	color: var(--fg);
+}
+
 .lock-card p.err {
 	color: var(--stop);
 }

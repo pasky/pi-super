@@ -173,30 +173,51 @@ export function gate(): Promise<void> {
 			// deliberate tap here (see server.ts POST /api/auth/pair). Without one, whoever is
 			// holding the phone needs to know what to ask for.
 			if (state.pairing && !state.enrolled) {
-				const code = pairingCode();
+				const linked = pairingCode();
 				const msg = document.createElement("p");
-				if (!code) {
-					title.textContent = "Not connected yet";
-					msg.textContent = "This phone is not connected. Open the link you were sent to connect it.";
-					card.append(title, msg);
-				} else {
+				const connect = document.createElement("button");
+				connect.className = "primary";
+				connect.id = "btn-pair";
+				const err = document.createElement("p");
+				err.className = "err";
+				// no link: the same pairing as a code to type (a link does not survive every
+				// way of passing it on)
+				const typed = document.createElement("input");
+				typed.id = "pair-code";
+				typed.placeholder = "ABCD-EFGH";
+				typed.autocomplete = "off";
+				typed.autocapitalize = "characters";
+				typed.spellcheck = false;
+				const pair = (code: string) => {
+					connect.disabled = true;
+					err.textContent = "";
+					void api("/api/auth/pair", { code })
+						.then(() => location.replace(withoutPairing()))
+						.catch((e: Error) => {
+							err.textContent = e.message;
+							connect.disabled = false;
+						});
+				};
+				if (linked) {
 					title.textContent = "Welcome";
 					msg.textContent = "Tap the button to connect this phone.";
-					const connect = document.createElement("button");
-					connect.className = "primary";
-					connect.id = "btn-pair";
 					connect.textContent = "Connect this phone";
-					const err = document.createElement("p");
-					err.className = "err";
-					connect.onclick = () => {
-						connect.disabled = true;
-						void api("/api/auth/pair", { code })
-							.then(() => location.replace(withoutPairing()))
-							.catch((e: Error) => {
-								err.textContent = e.message;
-							});
-					};
+					connect.onclick = () => pair(linked);
 					card.append(title, msg, connect, err);
+				} else {
+					title.textContent = "Not connected yet";
+					msg.textContent = "Open the link you were sent, or type the code you were given:";
+					connect.textContent = "Connect";
+					connect.onclick = () => {
+						if (typed.value.trim()) pair(typed.value);
+					};
+					typed.oninput = () => {
+						err.textContent = "";
+					};
+					typed.onkeydown = (e) => {
+						if (e.key === "Enter") connect.click();
+					};
+					card.append(title, msg, typed, connect, err);
 				}
 				overlay.append(card);
 				document.body.append(overlay);
