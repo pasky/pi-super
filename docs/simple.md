@@ -125,8 +125,11 @@ foreground, and reloads itself — but never during a call.
   node dist/server/index.js --muaddib ~/.muaddib-profiles/grandma --pair grandma-phone
   ```
 
-  prints `<public url>/?pair=…`, good for one device, once, within 24 hours. That device
-  then stays signed in for a year, renewed whenever it is used: she never meets a login
+  prints `<public url>/?pair=…`, good for one device, once, within 24 hours. Opening the
+  link spends nothing — messengers, mail scanners and the browser's safety checks fetch a
+  link before the person does (Google did, three times, on the first try) — the page asks
+  for a tap on "Connect this phone", and that POST is what redeems it. The device then
+  stays signed in for a year, renewed whenever it is used: she never meets a login
   screen. `--list-passkeys` shows paired devices, `--remove-passkey grandma-phone` revokes
   one, `--logout` revokes everything including links not yet opened. An unpaired phone gets
   a screen telling it to open its link, and nothing else.

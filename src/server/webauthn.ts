@@ -185,7 +185,10 @@ export class PasskeyStore {
 	 */
 	mintPairing(label: string): string {
 		this.syncFromDisk();
-		const code = randomBytes(24).toString("base64url");
+		// 128 bits: unguessable for a single-use code that dies in a day, and short enough
+		// that the link survives being read off a phone-width terminal (a wrapped one was
+		// mangled in transit the first time this was tried)
+		const code = randomBytes(16).toString("base64url");
 		const now = Date.now();
 		this.data.pairings = (this.data.pairings ?? []).filter((p) => p.expiresAt > now);
 		this.data.pairings.push({ hash: hashCode(code), label, expiresAt: now + PAIRING_TTL_MS });

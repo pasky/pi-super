@@ -294,33 +294,6 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			return;
 		}
 
-		// A pairing link: spent here, before anything else looks at the request.
-		const pair = url.searchParams.get("pair");
-		if (pair !== null && req.method === "GET") {
-			if (!rateLimit(`pair:${req.socket.remoteAddress ?? "?"}`, 10)) {
-				res.writeHead(429, { "content-type": "text/plain; charset=utf-8" }).end("too many attempts, wait a minute\n");
-				return;
-			}
-			const paired = passkeys.redeemPairing(pair, isSecureRequest(req));
-			if (!paired) {
-				log(`auth: dead pairing link from ${clientIp(req)}`);
-				res.writeHead(403, { "content-type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
-				res.end("This link has already been used or has expired. Ask for a new one.\n");
-				return;
-			}
-			log(`auth: paired "${paired.label}" from ${clientIp(req)}`);
-			const clean = new URL(url);
-			clean.searchParams.delete("pair");
-			res.writeHead(302, {
-				"set-cookie": paired.cookie,
-				location: `${clean.pathname}${clean.search}`,
-				"cache-control": "no-store",
-				"referrer-policy": "no-referrer",
-			});
-			res.end();
-			return;
-		}
-
 		const auth = authenticate(req, url);
 		if (auth.ok && auth.via === "session") {
 			// a paired device stays signed in for as long as it keeps being used
@@ -391,7 +364,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		const nonce = PasskeyStore.challengeNonce(req);
 		// Public ceremonies are cheap to ask for and not cheap to serve; a peer that can reach
 		// us must not be able to spin them (or the log) at will.
-		if (route.endsWith("/options") || route.endsWith("/verify")) {
+		if (route.endsWith("/options") || route.endsWith("/verify") || route === "POST /api/auth/pair") {
 			if (!rateLimit(req.socket.remoteAddress ?? "?")) {
 				sendJson(res, 429, { error: "too many auth attempts, wait a minute" });
 				return;
@@ -467,6 +440,27 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					{ ok: true, credential: { id: result.credential.id, label: result.credential.label } },
 					{ "set-cookie": result.cookie },
 				);
+				return;
+			}
+			// Spending a pairing link takes a deliberate POST from the page's "connect" button.
+			// Opening the link spends nothing: messengers, mail scanners and the browser's own
+			// safety checks fetch a link before the person does (Google did, three times, the
+			// first time this was tried), and a GET that redeemed would hand the session to them.
+			case "POST /api/auth/pair": {
+				if (!originAllowed(req, cfg.allowedOrigins)) {
+					sendJson(res, 403, { error: "bad origin" });
+					return;
+				}
+				const { code } = (await body()) as { code?: unknown };
+				const paired = typeof code === "string" ? passkeys.redeemPairing(code, secure) : undefined;
+				if (!paired) {
+					const shown = typeof code === "string" ? `${code.slice(0, 4)}… (${code.length} chars)` : typeof code;
+					log(`auth: dead pairing link ${shown} from ${clientIp(req)}`);
+					sendJson(res, 403, { error: "This link has already been used or has expired. Ask for a new one." });
+					return;
+				}
+				log(`auth: paired "${paired.label}" from ${clientIp(req)}`);
+				sendJson(res, 200, { ok: true, label: paired.label }, { "set-cookie": paired.cookie });
 				return;
 			}
 			case "POST /api/auth/login/options": {

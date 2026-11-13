@@ -187,10 +187,20 @@ async function main() {
 	};
 	const tokenStatus = (await fetch(`http://127.0.0.1:${PORT}/api/voice/config`, { headers: { authorization: `Bearer ${token}` } })).status;
 	const tokenWs = await upgradeStatus("/ws/meta", { authorization: `Bearer ${token}` });
+	// Opening a link spends nothing (link previews and scanners open it first); the page's
+	// button POSTs the code.
 	const link = pairLink();
-	const paired = await fetch(link, { redirect: "manual" });
+	const code = new URL(link).searchParams.get("pair");
+	const opened = [(await fetch(link)).status, (await fetch(link)).status];
+	const redeem = () =>
+		fetch(`http://127.0.0.1:${PORT}/api/auth/pair`, {
+			method: "POST",
+			headers: { "content-type": "application/json", origin: `http://127.0.0.1:${PORT}` },
+			body: JSON.stringify({ code }),
+		});
+	const paired = await redeem();
 	const cookie = (paired.headers.get("set-cookie") ?? "").split(";")[0];
-	const reused = (await fetch(link, { redirect: "manual" })).status;
+	const reused = (await redeem()).status;
 	const auth = { cookie };
 	const get = (path, init = {}) => fetch(`http://127.0.0.1:${PORT}${path}`, { ...init, headers: { ...auth, ...init.headers } });
 
@@ -248,6 +258,10 @@ async function main() {
 	await c.shot("simple-00-unpaired");
 	const unpaired = await c.evaluate(`({ lock: document.getElementById("lock")?.textContent ?? "", convo: document.querySelectorAll("#convo .chat").length })`);
 	await c.send("Page.navigate", { url: `${pairLink()}&debug=1` });
+	await wait(2000);
+	await c.shot("simple-00-connect");
+	const connect = await c.evaluate(`({ lock: document.getElementById("lock")?.textContent ?? "", button: !!document.getElementById("btn-pair") })`);
+	await c.evaluate(`document.getElementById("btn-pair").click(); 1`);
 	await wait(2500);
 	await c.shot("simple-01-resumed");
 	const first = await c.evaluate(`(() => {
@@ -299,7 +313,9 @@ async function main() {
 
 	const checks = [
 		["the token opens nothing, over HTTP or WebSocket", tokenStatus === 401 && tokenWs === 401],
-		["a pairing link signs a device in, once", paired.status === 302 && paired.headers.get("location") === "/" && /^pi_super_sid_/.test(cookie) && reused === 403],
+		["opening a pairing link spends nothing", opened.every((s) => s === 200)],
+		["the connect button signs a device in, once", paired.status === 200 && /^pi_super_sid_/.test(cookie) && reused === 403],
+		["a phone opening its link is asked to connect", /Connect this phone/.test(connect.lock) && connect.button],
 		["an unpaired phone is told to open its link", /Not connected yet/.test(unpaired.lock) && unpaired.convo === 0],
 		["the instance started its own tmux server, in the project", tmuxSession.status === 0 && tmuxSession.stdout.trim() === PROJECT],
 		["/ serves the simple page", /assets\/simple-[\w-]+\.js/.test(page) && !page.includes('id="term"')],

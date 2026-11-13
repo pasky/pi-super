@@ -34,6 +34,13 @@ const api = async <T>(path: string, body?: unknown): Promise<T> => {
 
 export const authState = (): Promise<AuthState> => api<AuthState>("/api/auth/state");
 
+const pairingCode = (): string | null => new URLSearchParams(location.search).get("pair");
+const withoutPairing = (): string => {
+	const url = new URL(location.href);
+	url.searchParams.delete("pair");
+	return `${url.pathname}${url.search}`;
+};
+
 export async function enrollPasskey(label: string): Promise<string> {
 	const create = async (anyAuthenticator: boolean) => {
 		const options = await api<Parameters<typeof startRegistration>[0]["optionsJSON"]>("/api/auth/register/options", {
@@ -149,6 +156,9 @@ export function gate(): Promise<void> {
 			// The app's errand, and nothing else: this tab does not become a live pi-super.
 			if (state.supported && (await completeHandoff())) return;
 			if (state.authenticated || !state.required) {
+				// an already connected phone re-opening its link: leave the link alone, and out
+				// of the address bar
+				if (pairingCode()) history.replaceState(null, "", withoutPairing());
 				resolve();
 				return;
 			}
@@ -159,13 +169,35 @@ export function gate(): Promise<void> {
 			card.className = "lock-card";
 			const title = document.createElement("h1");
 			title.textContent = "pi-super";
-			// Simple mode without a passkey on file: nothing on this screen could let anyone
-			// in, and whoever is holding the phone needs to know what to ask for.
+			// Simple mode without a passkey on file: the way in is a pairing link, spent by a
+			// deliberate tap here (see server.ts POST /api/auth/pair). Without one, whoever is
+			// holding the phone needs to know what to ask for.
 			if (state.pairing && !state.enrolled) {
-				title.textContent = "Not connected yet";
+				const code = pairingCode();
 				const msg = document.createElement("p");
-				msg.textContent = "This phone is not connected. Open the link you were sent to connect it.";
-				card.append(title, msg);
+				if (!code) {
+					title.textContent = "Not connected yet";
+					msg.textContent = "This phone is not connected. Open the link you were sent to connect it.";
+					card.append(title, msg);
+				} else {
+					title.textContent = "Welcome";
+					msg.textContent = "Tap the button to connect this phone.";
+					const connect = document.createElement("button");
+					connect.className = "primary";
+					connect.id = "btn-pair";
+					connect.textContent = "Connect this phone";
+					const err = document.createElement("p");
+					err.className = "err";
+					connect.onclick = () => {
+						connect.disabled = true;
+						void api("/api/auth/pair", { code })
+							.then(() => location.replace(withoutPairing()))
+							.catch((e: Error) => {
+								err.textContent = e.message;
+							});
+					};
+					card.append(title, msg, connect, err);
+				}
 				overlay.append(card);
 				document.body.append(overlay);
 				return;
