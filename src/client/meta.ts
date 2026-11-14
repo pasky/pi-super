@@ -25,6 +25,8 @@ export interface MetaApi {
 	send(text: string, source?: "chat" | "voice"): void;
 	abort(): void;
 	newSession(): void;
+	/** what the call heard/said, for the server's journal (best effort, not queued) */
+	logVoice(role: "user" | "assistant", text: string): void;
 	onSpeak?: (msg: { message: string; kind: string }) => void;
 	onState?: (state: MetaState) => void;
 	/** Meta agent asked the foreground pi-super client to show a tmux window. */
@@ -85,6 +87,9 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 		},
 		newSession() {
 			post({ t: "newSession" });
+		},
+		logVoice(role, text) {
+			if (ws?.readyState === WebSocket.OPEN && text.trim()) ws.send(JSON.stringify({ t: "voiceTranscript", role, text }));
 		},
 	};
 

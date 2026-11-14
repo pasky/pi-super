@@ -87,6 +87,7 @@ voice.onState = (_s, d) => {
 // understood before super's answer arrives.
 let captionTimer: ReturnType<typeof setTimeout> | undefined;
 voice.onTranscript = (role, text) => {
+	meta.logVoice(role, text);
 	// Only her side: the voice's side is the bubble it is reading out (word for word, per
 	// the voice prompt), and a second copy of it underneath is one too many.
 	if (role !== "user") return;

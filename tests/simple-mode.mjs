@@ -299,6 +299,9 @@ async function main() {
     };
   })()`);
 
+	// what the call heard lands in the journal, so a turn the voice never delegated is visible
+	await c.evaluate(`window.piSuper.voice.onTranscript("user", "Kdo je prezident?"); 1`);
+
 	// what a voice delegation does: the request reaches super through the chat socket
 	await c.evaluate(`window.piSuper.meta.send("Please write a letter to Anna for her birthday.", "voice"); 1`);
 	await wait(1500);
@@ -403,6 +406,7 @@ async function main() {
 				(tapped.state === "error" ? tapped.label === "Znovu" && /Nepovedlo se/.test(tapped.status) : tapped.label === "Zavěsit"),
 		],
 		["an empty conversation says hello", fresh.bubbles === 0 && fresh.hint],
+		["the journal records what the call heard", serverLog.includes("voice: heard: Kdo je prezident?")],
 		["the newest words sit right above the buttons", Math.abs(convo.gap) < 30],
 		["a long conversation opens at the newest words, the oldest reachable", long.overflows && long.atBottom && long.first],
 		// the box's own ChatGPT login decides whether there is a voice list at all

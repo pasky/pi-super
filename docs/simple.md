@@ -106,6 +106,15 @@ call button and the history scrolls upward.
 
 ## Two layers, one text
 
+The realtime voice in simple mode is a **pure relay**: every user turn goes to the brain in
+the user's words — greetings, general-knowledge questions, one-word answers included —
+and the voice says nothing of its own beyond "Moment." Left to judge what is "small talk",
+it answered "who is the president" itself, so it never reached the brain or the screen.
+It also gets no catch-up request at the start of a call (the full app's voice asks super
+what it missed): that request landed in her conversation as one she never made. What the
+call heard and said goes to the journal (`voice: heard: …`), so a turn that never reached
+the brain can be told from one the brain answered.
+
 What she hears passes through two models: muaddib (or super) writes the answer, and the
 realtime voice model reads it out. Left to itself the voice retells — shortens, rephrases
 — so the ear and the screen disagree. The simple voice prompt therefore has it read every

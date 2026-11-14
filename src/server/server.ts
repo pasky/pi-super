@@ -653,7 +653,9 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				const instructions =
 					url.searchParams.get("mode") === "dictation"
 						? dictationInstructions(cfg.metaDir, await screenVocabulary(url))
-						: voiceInstructions(cfg.metaDir, meta.conversationTurns, simple ? "simple-voice-prompt.md" : undefined, simple ? cfg.lang : undefined);
+						: // No catch-up request in simple mode: the voice there is a pure relay that needs no
+							// context, and the request would land in her conversation as one she never made.
+							voiceInstructions(cfg.metaDir, simple ? 0 : meta.conversationTurns, simple ? "simple-voice-prompt.md" : undefined, simple ? cfg.lang : undefined);
 				const result = await negotiateOffer(voice, sdp, instructions);
 				if (!result.ok) {
 					sendJson(res, result.status >= 400 ? result.status : 502, { error: result.error });
@@ -1039,6 +1041,12 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					}
 					case "abort":
 						meta.abort();
+						break;
+					// What the call actually heard and said. Only the journal gets it: without it,
+					// "did that ever reach the agent?" has no answer — prompts are logged, but a turn
+					// the voice model handled (or dropped) itself leaves no trace anywhere.
+					case "voiceTranscript":
+						log(`voice: ${msg.role === "user" ? "heard" : "said"}: ${preview(String(msg.text ?? ""), 200)}`);
 						break;
 					// the simple app has no terminal socket, whose pong is how a page notices a
 					// client-only redeploy

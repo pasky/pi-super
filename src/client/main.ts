@@ -1200,6 +1200,7 @@ voice.onState = (s, detail) => {
 	if (s === "error" && detail) status(detail, 8000, true);
 };
 voice.onTranscript = (role, text) => {
+	meta.logVoice(role, text);
 	if (role === "user") status(`🎙 ${text}`, 4000);
 };
 // non-fatal realtime errors: worth showing, not worth ending the call over
