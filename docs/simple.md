@@ -135,18 +135,17 @@ A small voice picker sits in the top-right corner (gpt-live's voices; remembered
 phone; picking one during a call redials with it — the conversation lives in the brain,
 not in the call).
 
-## The transcript, and why super's text replies are not in it
+## What else is on the screen, and what survives a restart
 
-With gpt-live, a delegation carries the user's own words almost verbatim, so the meta
-agent's `user` items are what she said. `speak` items are what super said out loud. Those
-two are the conversation. super's ordinary text replies are written for a developer reading
-the full app's chat ("opened window @3, sent the task"); here they would be noise, so the
-simple meta prompt tells super that `speak` is the only thing she sees *and* hears.
+With super as the brain, its ordinary text replies are written for a developer reading the
+full app's chat ("opened window @3, sent the task"); here they would be noise, so the
+simple meta prompt tells super that `speak` is the only thing she sees and hears. (With
+muaddib every reply is a `speak`.) Tool calls never show.
 
-Both survive a restart: the transcript is rebuilt from super's session file, `speak` calls
-included. Two system notes are shown too, retold in plain words, because they are about
-her: a request that a restart cut off before it was answered ("please ask me again"), and
-super itself falling over. Everything else in the system channel stays hidden.
+The conversation survives restarts: muaddib's (`muaddib-transcript.jsonl`, call
+transcript included) or super's session file, `speak` calls included. Two system notes
+are shown, retold in plain words, because they are about her: a request that a restart cut
+off before it was answered ("please ask me again"), and the brain itself falling over.
 
 An open page has no terminal socket, whose pong is how the full app notices a redeploy; it
 pings the chat socket instead, every five minutes and whenever it comes back to the
