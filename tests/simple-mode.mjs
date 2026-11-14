@@ -265,7 +265,7 @@ async function main() {
 	await c.send("Page.navigate", { url: `http://127.0.0.1:${PORT}/?token=${token}&debug=1` });
 	await wait(2000);
 	await c.shot("simple-00-unpaired");
-	const unpaired = await c.evaluate(`({ lock: document.getElementById("lock")?.textContent ?? "", convo: document.querySelectorAll("#convo .chat").length })`);
+	const unpaired = await c.evaluate(`({ lock: document.getElementById("lock")?.textContent ?? "", convo: document.querySelectorAll("#convo .chat:not([hidden])").length })`);
 	// a typed code (lower case, no dash) connects a phone too; a wrong one says so
 	await c.evaluate(`document.getElementById("pair-code").value = "WRNG-CODE"; document.getElementById("btn-pair").click(); 1`);
 	await wait(800);
@@ -289,7 +289,7 @@ async function main() {
 	const first = await c.evaluate(`(() => {
     const b = document.getElementById("btn-talk").getBoundingClientRect();
     return {
-      bubbles: [...document.querySelectorAll("#convo .chat")].map((n) => n.className + ": " + n.textContent),
+      bubbles: [...document.querySelectorAll("#convo .chat:not([hidden])")].map((n) => n.className + ": " + n.textContent),
       hint: !document.getElementById("hint").hidden,
       status: document.getElementById("status").textContent,
       talk: { w: b.width, h: b.height, bottom: b.bottom },
@@ -299,27 +299,25 @@ async function main() {
     };
   })()`);
 
-	// what the call heard lands in the journal, so a turn the voice never delegated is visible
-	await c.evaluate(`window.piSuper.voice.onTranscript("user", "Kdo je prezident?"); 1`);
-
 	// what a voice delegation does: the request reaches super through the chat socket
 	await c.evaluate(`window.piSuper.meta.send("Please write a letter to Anna for her birthday.", "voice"); 1`);
 	await wait(1500);
 	await c.shot("simple-02-conversation");
 	const convo = await c.evaluate(`(() => ({
-    bubbles: [...document.querySelectorAll("#convo .chat")].map((n) => n.className + ": " + n.textContent),
+    bubbles: [...document.querySelectorAll("#convo .chat:not([hidden])")].map((n) => n.className + ": " + n.textContent),
     hint: !document.getElementById("hint").hidden,
     status: document.getElementById("status").textContent,
     // how far the newest words sit above the bottom of the conversation's box
     gap: (() => {
       const box = document.getElementById("convo");
-      return box.getBoundingClientRect().bottom - parseFloat(getComputedStyle(box).paddingBottom) - box.lastElementChild.getBoundingClientRect().bottom;
+      const last = [...box.querySelectorAll(".chat:not([hidden])")].at(-1);
+      return box.getBoundingClientRect().bottom - parseFloat(getComputedStyle(box).paddingBottom) - last.getBoundingClientRect().bottom;
     })(),
     lang: document.documentElement.lang,
     picker: (() => {
       const pick = document.getElementById("voice-pick");
       const r = pick.getBoundingClientRect();
-      const first = document.querySelector("#convo .chat").getBoundingClientRect();
+      const first = document.querySelector("#convo .chat:not([hidden])").getBoundingClientRect();
       return { shown: !pick.hidden && r.width > 0, options: document.getElementById("voice-select").options.length, corner: r.right > innerWidth - 20 && r.top < 40, clear: r.bottom <= first.top };
     })(),
   }))()`);
@@ -337,6 +335,24 @@ async function main() {
     return { overflows: box.scrollHeight > box.clientHeight, atBottom, first };
   })()`);
 	await c.shot("simple-02b-long");
+
+	// A call, as the voice reports it (the same hook the real call drives): what she said and
+	// what the voice said are the conversation; the brain's answer shows only where the voice
+	// left something out. The fake brain always answers with the same ack + final.
+	const said = (role, text) => c.evaluate(`window.piSuper.voice.onTranscript(${JSON.stringify(role)}, ${JSON.stringify(text)}); 1`);
+	await said("user", "Kdo je prezident?");
+	await c.evaluate(`window.piSuper.meta.send("Kdo je prezident?", "voice"); 1`);
+	await wait(1200);
+	await said("assistant", "Of course, one moment. The letter to Anna is ready. Shall I read it to you?");
+	await wait(800);
+	await said("user", "A ještě jeden?");
+	await c.evaluate(`window.piSuper.meta.send("A ještě jeden?", "voice"); 1`);
+	await wait(1200);
+	await said("assistant", "It is ready.");
+	await wait(1200);
+	await c.shot("simple-02c-captions");
+	const captions = await c.evaluate(`[...document.querySelectorAll("#convo .chat:not([hidden])")].slice(-6).map((n) => n.className + (n.dataset.label ? " [" + n.dataset.label + "]" : "") + ": " + n.textContent)`);
+	log("captions:", JSON.stringify(captions));
 
 	// Headless Chrome has no microphone to give, so a tap ends in a failed dial: which is the
 	// state worth seeing anyway — it must say so plainly and offer the retry on the same button.
@@ -356,7 +372,7 @@ async function main() {
 	await c.evaluate(`window.piSuper.meta.newSession(); 1`);
 	await wait(1000);
 	await c.shot("simple-04-fresh");
-	const fresh = await c.evaluate(`({ bubbles: document.querySelectorAll("#convo .chat").length, hint: !document.getElementById("hint").hidden })`);
+	const fresh = await c.evaluate(`({ bubbles: document.querySelectorAll("#convo .chat:not([hidden])").length, hint: !document.getElementById("hint").hidden })`);
 
 	const started = JSON.parse(readFileSync(join(STATE_DIR, "pi-started.json"), "utf8"));
 	const promptArg = started.argv[started.argv.indexOf("--append-system-prompt") + 1] ?? "";
@@ -407,6 +423,18 @@ async function main() {
 		],
 		["an empty conversation says hello", fresh.bubbles === 0 && fresh.hint],
 		["the journal records what the call heard", serverLog.includes("voice: heard: Kdo je prezident?")],
+		[
+			"in a call the screen shows what was said, and the brain's words only where the voice left them out",
+			JSON.stringify(captions) ===
+				JSON.stringify([
+					"chat voice user: Kdo je prezident?",
+					"chat voice assistant: Of course, one moment. The letter to Anna is ready. Shall I read it to you?",
+					"chat voice user: A ještě jeden?",
+					"chat speak ack full [Celá odpověď]: Of course, one moment.",
+					"chat speak final full [Celá odpověď]: The letter to Anna is ready. Shall I read it to you?",
+					"chat voice assistant: It is ready.",
+				]),
+		],
 		["the newest words sit right above the buttons", Math.abs(convo.gap) < 30],
 		["a long conversation opens at the newest words, the oldest reachable", long.overflows && long.atBottom && long.first],
 		// the box's own ChatGPT login decides whether there is a voice list at all

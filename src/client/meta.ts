@@ -3,7 +3,9 @@
 import { linkify } from "./links.js";
 
 export interface ChatItem {
-	kind: "user" | "assistant" | "tool" | "speak" | "system";
+	kind: "user" | "assistant" | "tool" | "speak" | "system" | "voice";
+	/** voice items: what the call heard (user) or said (assistant) */
+	role?: "user" | "assistant";
 	id: number;
 	text?: string;
 	name?: string;
@@ -22,7 +24,7 @@ export interface MetaState {
 
 export interface MetaApi {
 	/** source is recorded in the server's prompt log, so a lost prompt says where it came from */
-	send(text: string, source?: "chat" | "voice"): void;
+	send(text: string, source?: "chat" | "voice" | "forwarded"): void;
 	abort(): void;
 	newSession(): void;
 	/** what the call heard/said, for the server's journal (best effort, not queued) */
@@ -33,11 +35,25 @@ export interface MetaApi {
 	onShowWindow?: (request: { window: string; view: "raw" | "reader" }) => void;
 	/** the server's client build, sent on every (re)connect */
 	onBuild?: (build: string) => void;
+	/** apply the view's decide() again (it may depend on time or call state) */
+	refresh(): void;
+}
+
+/** How one item looks in a view that decides with the whole conversation in sight. */
+export interface ItemView {
+	show: boolean;
+	/** extra classes */
+	className?: string;
+	/** a small caption above the bubble (CSS: data-label) */
+	label?: string;
 }
 
 export interface MetaViewOptions {
-	/** which items make it to the screen (default: all) */
-	show?: (item: ChatItem) => boolean;
+	/**
+	 * How each item looks, decided over the whole conversation (default: all shown as is).
+	 * Whole, because whether something is worth showing can depend on its neighbours.
+	 */
+	decide?: (items: ChatItem[]) => Map<number, ItemView>;
 	/** prefix of spoken items (default 🔊) */
 	speakPrefix?: string;
 	/** what a non-tool item says on screen (default: its text) */
@@ -47,6 +63,7 @@ export interface MetaViewOptions {
 export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): MetaApi {
 	const speakPrefix = view.speakPrefix ?? "🔊 ";
 	const nodes = new Map<number, HTMLElement>();
+	const items = new Map<number, ChatItem>();
 	let ws: WebSocket | undefined;
 	let backoff = 500;
 	let lastActiveAt = 0;
@@ -91,24 +108,41 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 		logVoice(role, text) {
 			if (ws?.readyState === WebSocket.OPEN && text.trim()) ws.send(JSON.stringify({ t: "voiceTranscript", role, text }));
 		},
+		refresh() {
+			const stick = atBottom();
+			applyView();
+			if (stick) container.scrollTop = container.scrollHeight;
+		},
 	};
+
+	function applyView(): void {
+		const views = view.decide?.([...items.values()]);
+		for (const [id, node] of nodes) {
+			const item = items.get(id);
+			if (!item) continue;
+			const v = views?.get(id);
+			node.hidden = v ? !v.show : false;
+			node.className = `chat ${item.kind}${item.role ? ` ${item.role}` : ""}${item.speech ? ` ${item.speech}` : ""}${v?.className ? ` ${v.className}` : ""}`;
+			if (v?.label) node.dataset.label = v.label;
+			else delete node.dataset.label;
+		}
+	}
 
 	function atBottom(): boolean {
 		return container.scrollTop + container.clientHeight >= container.scrollHeight - 60;
 	}
 
 	function render(item: ChatItem): void {
-		if (view.show && !view.show(item)) return;
 		// One's own message always pulls the view along, whether or not it was pinned: it is
 		// the one item nobody expects to have to go looking for.
 		const stick = atBottom() || (item.kind === "user" && !nodes.has(item.id));
+		items.set(item.id, item);
 		let node = nodes.get(item.id);
 		if (!node) {
 			node = document.createElement("div");
 			nodes.set(item.id, node);
 			container.append(node);
 		}
-		node.className = `chat ${item.kind}${item.speech ? ` ${item.speech}` : ""}`;
 		if (item.kind === "tool") {
 			const args = item.args ? JSON.stringify(item.args) : "";
 			node.textContent = `${item.error ? "✗" : item.result === undefined ? "…" : "✓"} ${item.name} ${
@@ -123,6 +157,7 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 		} else {
 			linkify(node, view.text ? view.text(item) : (item.text ?? ""));
 		}
+		applyView();
 		if (stick) container.scrollTop = container.scrollHeight;
 	}
 
@@ -140,6 +175,7 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 			switch (msg.t) {
 				case "init":
 					nodes.clear();
+					items.clear();
 					container.replaceChildren();
 					for (const item of msg.transcript as ChatItem[]) render(item);
 					api.onState?.(msg.state as MetaState);

@@ -71,6 +71,8 @@ export interface VoiceApi {
 	onEvent?: (direction: "in" | "out", ev: Record<string, unknown>) => void;
 	/** the remote audio element, once the call is up (lets a test tap the stream) */
 	readonly remoteAudio: HTMLAudioElement | undefined;
+	/** a user turn the voice model kept to itself was sent to the meta agent anyway */
+	onForwarded?: (text: string) => void;
 }
 
 const MAX_CHUNK_BYTES = 400;
@@ -82,6 +84,30 @@ const MAX_RECONNECT = 5;
 const HUSH_ERROR_WINDOW_MS = 1500;
 /** updates held for a delegation to attach them to; oldest are dropped past this */
 const MAX_QUEUED_UPDATES = 10;
+/** how long after a user turn ends the voice model has to hand it over itself */
+const FORWARD_GRACE_MS = 2500;
+/** the same words sent again this soon are a duplicate, whoever sent them */
+const DEDUPE_MS = 15_000;
+
+/** share of `a`'s words that also occur in `b` (case and punctuation blind) */
+export function wordOverlap(a: string, b: string): number {
+	const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+	const wa = words(a);
+	const wb = new Set(words(b));
+	return wa.length ? wa.filter((w) => wb.has(w)).length / wa.length : 0;
+}
+
+export interface VoiceOptions {
+	/**
+	 * Every user turn reaches the meta agent, whether or not the voice model hands it over.
+	 *
+	 * Simple mode's brain is the one with the memory and the screen. A voice model left to
+	 * decide answers what it thinks it knows by reflex ("who is the president?", "how are
+	 * you?") — measured on real calls, prompting reduces that but does not end it, and a
+	 * turn it keeps is missing from her screen and from the brain's memory for good.
+	 */
+	forwardEveryTurn?: boolean;
+}
 
 interface SpeechRecognitionEventLike {
 	resultIndex: number;
@@ -122,7 +148,7 @@ function chunk(text: string): string[] {
 	return out;
 }
 
-export function createVoice(meta: MetaApi): VoiceApi {
+export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi {
 	let pc: RTCPeerConnection | undefined;
 	let dc: RTCDataChannel | undefined;
 	let mic: MediaStream | undefined;
@@ -144,6 +170,18 @@ export function createVoice(meta: MetaApi): VoiceApi {
 	let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
 	let hushedAt = 0;
+	/** when the user last finished a turn */
+	let lastUserTurnAt = 0;
+	/** what reached the meta agent lately and how: hand-offs, and turns we forwarded ourselves */
+	const sent: Array<{ text: string; at: number; by: "voice" | "us" }> = [];
+	/** sends the same words twice within DEDUPE_MS, whoever sent them first? */
+	const duplicate = (text: string): boolean =>
+		sent.some((s) => Date.now() - s.at < DEDUPE_MS && wordOverlap(text, s.text) >= 0.8 && wordOverlap(s.text, text) >= 0.8);
+	const remember = (text: string, by: "voice" | "us"): void => {
+		const now = Date.now();
+		while (sent.length > 0 && now - (sent[0]?.at ?? 0) > 60_000) sent.shift();
+		sent.push({ text, at: now, by });
+	};
 	/** the mute state the OS last told us about, applied as soon as there is a mic to apply it to */
 	let systemMuted: boolean | undefined;
 
@@ -582,8 +620,10 @@ export function createVoice(meta: MetaApi): VoiceApi {
 				delegationId = item?.id;
 				flushQueued();
 				// no onTranscript here: turn.done already reported what the user said, and the
-				// delegated text is a paraphrase of it
-				if (text) meta.send(text, "voice");
+				// delegated text is a paraphrase of it. gpt-live sometimes hands the same turn
+				// over twice, or late, after we already forwarded it.
+				if (text && !duplicate(text)) meta.send(text, "voice");
+				if (text) remember(text, "voice");
 				break;
 			}
 			// --- standard realtime function calling ----------------------------
@@ -619,7 +659,9 @@ export function createVoice(meta: MetaApi): VoiceApi {
 			case "turn.done": {
 				const turn = ev.turn as { role?: string; transcript?: string } | undefined;
 				const text = turn?.transcript?.trim();
-				if (text && turn?.role === "user") api.onTranscript?.("user", text);
+				if (!text || turn?.role !== "user") break;
+				api.onTranscript?.("user", text);
+				if (options.forwardEveryTurn && api.config?.delegation === "codex") forwardUnlessDelegated(text);
 				break;
 			}
 			case "output_transcript.added": {
@@ -656,6 +698,28 @@ export function createVoice(meta: MetaApi): VoiceApi {
 				api.onNotice?.(`voice: ${JSON.stringify(ev.error ?? ev).slice(0, 200)}`);
 				break;
 		}
+	}
+
+	/**
+	 * Hand the turn to the meta agent ourselves if the voice model has not within a moment.
+	 * A hand-off counts if it came after the previous turn ended: gpt-live often opens it a
+	 * beat *before* reporting the turn that caused it. The answer still reaches the call —
+	 * as an update on the last hand-off the model did open (or the next one).
+	 */
+	function forwardUnlessDelegated(text: string): void {
+		const since = lastUserTurnAt;
+		lastUserTurnAt = Date.now();
+		const gen = generation;
+		setTimeout(() => {
+			if (gen !== generation) return;
+			// A hand-off counts only if it carries her words: one has been seen to deliver a
+			// single stray letter ("j") for a whole sentence.
+			const carried = sent.some((s) => s.by === "voice" && s.at > since && wordOverlap(text, s.text) >= 0.5);
+			if (carried || duplicate(text)) return;
+			remember(text, "us");
+			meta.send(text, "forwarded");
+			api.onForwarded?.(text);
+		}, FORWARD_GRACE_MS);
 	}
 
 	/** Send one update as context on the delegation that is currently open. */

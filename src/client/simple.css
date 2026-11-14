@@ -61,7 +61,11 @@ body {
 	z-index: 5;
 	font-size: 14px;
 	color: var(--dim);
-	opacity: 0.8;
+	/* it floats over the conversation once that scrolls */
+	background: var(--bg);
+	padding: 2px 2px 2px 8px;
+	border-radius: 8px;
+	box-shadow: 0 0 8px 6px var(--bg);
 }
 
 #voice-pick[hidden] {
@@ -110,6 +114,29 @@ body {
 	border-bottom-left-radius: 4px;
 }
 
+/* what the voice said in the call: the same as an answer read out */
+.chat.voice.assistant {
+	align-self: flex-start;
+	background: var(--super);
+	border: 2px solid var(--super-edge);
+	border-bottom-left-radius: 4px;
+}
+
+/* the brain's own answer, where the voice's version left something out */
+.chat.speak.full {
+	background: #fff6e0;
+	border-color: var(--wait);
+}
+
+.chat[data-label]::before {
+	content: attr(data-label);
+	display: block;
+	margin-bottom: 4px;
+	font-size: 0.7em;
+	font-weight: 600;
+	color: var(--dim);
+}
+
 .chat.system {
 	align-self: center;
 	color: var(--dim);
@@ -125,13 +152,6 @@ body {
 footer {
 	padding: 6px 14px 28px;
 	text-align: center;
-}
-
-#caption {
-	min-height: 1.4em;
-	color: var(--dim);
-	font-style: italic;
-	font-size: 20px;
 }
 
 #status {

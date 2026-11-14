@@ -106,7 +106,15 @@ export type ChatItem =
 	| { kind: "assistant"; id: number; text: string; done: boolean }
 	| { kind: "tool"; id: number; name: string; args: unknown; result?: string; error?: boolean }
 	| { kind: "speak"; id: number; text: string; speech: "ack" | "status" | "final" }
-	| { kind: "system"; id: number; text: string };
+	| { kind: "system"; id: number; text: string }
+	/** what a voice call actually heard (user) and said (assistant) — simple mode's captions */
+	| { kind: "voice"; id: number; role: "user" | "assistant"; text: string };
+
+/**
+ * The voice model's speech arrives in pause-separated fragments; fragments this close
+ * together are one utterance and one bubble.
+ */
+export const VOICE_MERGE_MS = 8000;
 
 /**
  * What the server needs from whatever answers the user: the pi meta agent below, or in
@@ -124,6 +132,8 @@ export interface ChatAgent extends EventEmitter {
 	abort(): void;
 	note(text: string): void;
 	newSession(): void;
+	/** record what the call heard or said (simple mode shows it as the conversation) */
+	voice(role: "user" | "assistant", text: string): void;
 }
 
 /**
@@ -674,6 +684,20 @@ export class MetaAgent extends EventEmitter implements ChatAgent {
 		this.lastPrompt = message;
 		this.lastEventAt = Date.now();
 		this.write(cmd);
+	}
+
+	private lastVoice: { item: ChatItem; at: number } | undefined;
+
+	voice(role: "user" | "assistant", text: string): void {
+		const now = Date.now();
+		const last = this.lastVoice;
+		if (role === "assistant" && last && last.item === this.transcript.at(-1) && last.item.kind === "voice" && last.item.role === "assistant" && now - last.at < VOICE_MERGE_MS) {
+			last.item.text += ` ${text}`;
+			last.at = now;
+			this.emit("item", last.item);
+			return;
+		}
+		this.lastVoice = { item: this.push({ kind: "voice", id: 0, role, text }), at: now };
 	}
 
 	/** Put a note in the chat (and thus the journal) without prompting the agent. */

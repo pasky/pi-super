@@ -1045,9 +1045,14 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					// What the call actually heard and said. Only the journal gets it: without it,
 					// "did that ever reach the agent?" has no answer — prompts are logged, but a turn
 					// the voice model handled (or dropped) itself leaves no trace anywhere.
-					case "voiceTranscript":
-						log(`voice: ${msg.role === "user" ? "heard" : "said"}: ${preview(String(msg.text ?? ""), 200)}`);
+					case "voiceTranscript": {
+						const role = msg.role === "user" ? "user" : "assistant";
+						const text = String(msg.text ?? "").trim();
+						log(`voice: ${role === "user" ? "heard" : "said"}: ${preview(text, 200)}`);
+						// simple mode shows the call as it happened (docs/simple.md)
+						if (simple && text) meta.voice(role, text);
 						break;
+					}
 					// the simple app has no terminal socket, whose pong is how a page notices a
 					// client-only redeploy
 					case "ping":

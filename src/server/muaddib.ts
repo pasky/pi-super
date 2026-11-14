@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ChatAgent, ChatItem } from "./meta.js";
+import { type ChatAgent, type ChatItem, VOICE_MERGE_MS } from "./meta.js";
 
 export interface MuaddibOptions {
 	/** MUADDIB_HOME of the profile: its config.json must enable the ipc room */
@@ -73,6 +73,11 @@ export class MuaddibAgent extends EventEmitter implements ChatAgent {
 	private readonly transcriptFile: string;
 	/** the file does not end in a newline (a torn last write): the next append must start one */
 	private torn = false;
+	/**
+	 * The voice utterance still growing (see voice()): saved once it is complete, since the
+	 * file is append-only and every fragment would otherwise come back as a line of its own.
+	 */
+	private openVoice: { item: ChatItem; at: number; timer: ReturnType<typeof setTimeout> } | undefined;
 
 	constructor(private readonly opts: MuaddibOptions) {
 		super();
@@ -233,6 +238,40 @@ export class MuaddibAgent extends EventEmitter implements ChatAgent {
 		else if (!this.child && !this.restartTimer) this.start();
 	}
 
+	voice(role: "user" | "assistant", text: string): void {
+		const open = this.openVoice;
+		if (
+			role === "assistant" &&
+			open &&
+			open.item === this.transcript.at(-1) &&
+			open.item.kind === "voice" &&
+			open.item.role === "assistant" &&
+			Date.now() - open.at < VOICE_MERGE_MS
+		) {
+			open.item.text += ` ${text}`;
+			open.at = Date.now();
+			clearTimeout(open.timer);
+			open.timer = this.closeVoiceLater();
+			this.emit("item", open.item);
+			return;
+		}
+		this.push({ kind: "voice", id: 0, role, text });
+	}
+
+	private closeVoiceLater(): ReturnType<typeof setTimeout> {
+		const timer = setTimeout(() => this.closeVoice(), VOICE_MERGE_MS);
+		timer.unref?.();
+		return timer;
+	}
+
+	private closeVoice(): void {
+		const open = this.openVoice;
+		if (!open) return;
+		this.openVoice = undefined;
+		clearTimeout(open.timer);
+		this.persist(open.item);
+	}
+
 	/** muaddib has no turn to abort from outside; steering by a new message is the way. */
 	abort(): void {}
 
@@ -242,11 +281,14 @@ export class MuaddibAgent extends EventEmitter implements ChatAgent {
 
 	/** What the phone shows starts over; muaddib's own memory of the arc is its business. */
 	newSession(): void {
+		if (this.openVoice) clearTimeout(this.openVoice.timer);
+		this.openVoice = undefined;
 		this.transcript.length = 0;
 		this.rewrite([]);
 	}
 
 	stop(): Promise<void> {
+		this.closeVoice();
 		this.stopping = true;
 		clearTimeout(this.restartTimer);
 		this.restartTimer = undefined;
@@ -271,12 +313,14 @@ export class MuaddibAgent extends EventEmitter implements ChatAgent {
 	}
 
 	private push(item: ChatItem): void {
+		this.closeVoice();
 		item.id = ++this.nextId;
 		this.transcript.push(item);
 		if (this.transcript.length > TRANSCRIPT_KEEP * 2) this.transcript.splice(0, this.transcript.length - TRANSCRIPT_KEEP);
 		// Only the conversation outlives a restart; "started"/"exited" lines describe a process
-		// that is gone.
-		if (item.kind !== "system" || KEPT_NOTE.test(item.text)) this.persist(item);
+		// that is gone. A voice utterance is saved once it stops growing.
+		if (item.kind === "voice") this.openVoice = { item, at: Date.now(), timer: this.closeVoiceLater() };
+		else if (item.kind !== "system" || KEPT_NOTE.test(item.text)) this.persist(item);
 		this.emit("item", item);
 	}
 

@@ -419,6 +419,37 @@ process.on("disconnect", () => process.exit(0));
 	);
 });
 
+test("a call's words are kept as said: fragments of one utterance merge, and survive a restart once", async () => {
+	const dir = tempDir("pi-super-voice-items-");
+	const { MuaddibAgent } = await import("../dist/server/muaddib.js");
+	// never started: what is recorded here needs no muaddib
+	const opts = { home: dir, bin: join(dir, "none.js"), stateDir: join(dir, "state"), server: "s", channel: "c", nick: "n" };
+	const agent = new MuaddibAgent(opts);
+	const seen = [];
+	agent.on("item", (i) => seen.push(`${i.id}:${i.text}`));
+	agent.voice("user", "Kolik je hodin?");
+	agent.voice("assistant", "Moment.");
+	agent.voice("assistant", "Jsou dvě hodiny.");
+	agent.voice("user", "Děkuju.");
+	assert.deepEqual(
+		agent.transcript.map((i) => [i.kind, i.role, i.text]),
+		[
+			["voice", "user", "Kolik je hodin?"],
+			["voice", "assistant", "Moment. Jsou dvě hodiny."],
+			["voice", "user", "Děkuju."],
+		],
+	);
+	// the growing bubble is updated in place, not added again
+	assert.equal(new Set(seen.map((s) => s.split(":")[0])).size, 3);
+	await agent.stop();
+	const again = new MuaddibAgent(opts);
+	assert.deepEqual(
+		again.transcript.map((i) => [i.kind, i.role, i.text]),
+		agent.transcript.map((i) => [i.kind, i.role, i.text]),
+		"saved once each, merged",
+	);
+});
+
 // --- meta agent watchdog ---------------------------------------------------
 
 test("client_show tool completion requests a validated foreground-client switch", async () => {

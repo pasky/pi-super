@@ -11,6 +11,8 @@ const en = {
 	hangUp: "Hang up",
 	// interrupts the voice mid-sentence (it does not mute anything)
 	stop: "Stop",
+	// above the brain's own answer, shown where the voice left something out
+	fullAnswer: "Full answer",
 	voice: "Voice",
 	retry: "Try again",
 	ready: "Tap the green button to talk.",
@@ -36,6 +38,7 @@ const cs: SimpleStrings = {
 	talk: "Mluvit",
 	hangUp: "Zavěsit",
 	stop: "Přestaň",
+	fullAnswer: "Celá odpověď",
 	voice: "Hlas",
 	retry: "Znovu",
 	ready: "Klepni na zelené tlačítko a mluv.",

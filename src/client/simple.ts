@@ -7,9 +7,9 @@
 
 import "./simple.css";
 import { authState, gate } from "./auth.js";
-import { type ChatItem, createMeta } from "./meta.js";
+import { type ChatItem, createMeta, type ItemView } from "./meta.js";
 import { simpleStrings } from "./simple-strings.js";
-import { createVoice, type VoiceState } from "./voice.js";
+import { createVoice, type VoiceState, wordOverlap } from "./voice.js";
 
 // the instance's language (--lang) is in the auth state, which is reachable before login
 const T = simpleStrings(await authState().then((s) => s.lang).catch(() => undefined));
@@ -17,7 +17,6 @@ const T = simpleStrings(await authState().then((s) => s.lang).catch(() => undefi
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 const convo = $("convo");
 const hint = $("hint");
-const caption = $("caption");
 const statusLine = $("status");
 const talk = $("btn-talk");
 const hush = $("btn-hush");
@@ -25,13 +24,9 @@ $("hush-label").textContent = T.stop;
 hint.textContent = T.hint;
 
 /**
- * Only what was said: her request and super's spoken answer. Tool calls and system notes are
- * meaningless to her, and super's written replies are notes to itself here — the simple
- * prompt tells it that `speak` is the only thing she sees.
- *
- * Two system notes are the exception, because they are about *her*: a request that a
- * restart left unanswered (the server shows it once and then forgets it), and super
- * falling over. Both get told in her words.
+ * Two system notes are shown, because they are about *her*: a request that a restart left
+ * unanswered (the server shows it once and then forgets it), and the brain falling over.
+ * Both get told in her words.
  */
 const UNANSWERED = /^unanswered since [^\n]*\n([\s\S]*)$/;
 const BROKEN = /^meta agent (exited|failed to start)/;
@@ -41,9 +36,72 @@ function systemText(item: ChatItem): string | undefined {
 	if (lost) return T.unanswered(lost[1] ?? "");
 	return BROKEN.test(item.text ?? "") ? T.broken : undefined;
 }
-const shown = (item: ChatItem): boolean => item.kind === "user" || item.kind === "speak" || systemText(item) !== undefined;
-const meta = createMeta(convo, { show: shown, speakPrefix: "", text: (item) => systemText(item) ?? item.text ?? "" });
-const voice = createVoice(meta);
+
+/** how long a fresh answer may wait for the voice to read it before we decide it was not */
+const READING_GRACE_MS = 20_000;
+/** an answer the voice's words cover this well was heard; below it, something was left out */
+const HEARD = 0.6;
+/** when each item reached this page; items from before it loaded count as long settled */
+const arrived = new Map<number, number>();
+/** set once the transcript the page loaded with is in: later items are news */
+let loaded = false;
+let recheck: ReturnType<typeof setTimeout> | undefined;
+/** look again once an answer held back for the voice to read has had its chance */
+function recheckAt(at: number): void {
+	if (recheck) return;
+	recheck = setTimeout(() => {
+		recheck = undefined;
+		meta.refresh();
+	}, Math.max(0, at - Date.now()) + 100);
+}
+
+/**
+ * The conversation as it happened. In a call, what she said and what the voice said are the
+ * conversation (the call's own transcript, so what she reads is what she heard). The brain's
+ * answer is shown as well only where the voice left something out — in its own colour,
+ * labelled as the full answer — and as the plain answer when nobody was on the line to hear
+ * it. Her words as handed to the brain are not shown twice.
+ */
+function decide(items: ChatItem[]): Map<number, ItemView> {
+	const out = new Map<number, ItemView>();
+	const live = voice.state === "live" || voice.state === "connecting";
+	const heardIdx = items.flatMap((it, i) => (it.kind === "voice" && it.role === "user" ? [i] : []));
+	for (const [i, it] of items.entries()) {
+		if (it.kind === "voice") {
+			out.set(it.id, { show: true });
+		} else if (it.kind === "user") {
+			// already on screen as what the call heard (a nearby turn with the same words)
+			const echoed = heardIdx.some((h) => Math.abs(h - i) <= 4 && wordOverlap(it.text ?? "", items[h]?.text ?? "") >= 0.4);
+			out.set(it.id, { show: !echoed });
+		} else if (it.kind === "speak") {
+			// what the voice said between the turn this answers and her next one
+			const from = heardIdx.filter((h) => h < i).at(-1) ?? -1;
+			const to = heardIdx.find((h) => h > i) ?? items.length;
+			const said = items
+				.slice(from + 1, to)
+				.filter((s) => s.kind === "voice" && s.role === "assistant")
+				.map((s) => s.text ?? "")
+				.join(" ");
+			if (!arrived.has(it.id)) arrived.set(it.id, loaded ? Date.now() : 0);
+			const due = (arrived.get(it.id) ?? 0) + READING_GRACE_MS;
+			// the voice may still be about to read it: hold it back rather than flash it
+			const reading = live && Date.now() < due;
+			if (wordOverlap(it.text ?? "", said) >= HEARD) out.set(it.id, { show: false });
+			else if (reading) {
+				out.set(it.id, { show: false });
+				recheckAt(due);
+			} else if (said) out.set(it.id, { show: true, className: "full", label: T.fullAnswer });
+			else out.set(it.id, { show: true });
+		} else {
+			out.set(it.id, { show: systemText(it) !== undefined });
+		}
+	}
+	return out;
+}
+
+const meta = createMeta(convo, { decide, speakPrefix: "", text: (item) => systemText(item) ?? item.text ?? "" });
+// the brain hears every turn, whatever the voice model decides (see VoiceOptions)
+const voice = createVoice(meta, { forwardEveryTurn: true });
 
 let busy = false;
 let detail: string | undefined;
@@ -66,12 +124,14 @@ function refresh(): void {
 						? T.listening
 						: T.ready;
 	statusLine.title = detail ?? "";
-	hint.hidden = convo.childElementCount > 0;
+	hint.hidden = convo.querySelector(".chat:not([hidden])") !== null;
 }
-// createMeta adds and replaces nodes on its own schedule; the empty-state hint follows them
-new MutationObserver(refresh).observe(convo, { childList: true });
+// createMeta adds, replaces and hides nodes on its own schedule; the hello follows them
+new MutationObserver(refresh).observe(convo, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
 
 meta.onState = (state) => {
+	// the first state comes right after the transcript the page loaded with
+	loaded = true;
 	busy = state.busy;
 	refresh();
 };
@@ -81,23 +141,13 @@ meta.onSpeak = ({ message, kind }) => void voice.pushUpdate(message, kind);
 voice.onState = (_s, d) => {
 	detail = d;
 	refresh();
+	// whether a call is up decides how the brain's answers are shown
+	meta.refresh();
 	if (voice.state === "idle") reloadIfStale();
 };
-// What the call just heard (and said), for a moment: the one feedback that she was
-// understood before super's answer arrives.
-let captionTimer: ReturnType<typeof setTimeout> | undefined;
-voice.onTranscript = (role, text) => {
-	meta.logVoice(role, text);
-	// Only her side: the voice's side is the bubble it is reading out (word for word, per
-	// the voice prompt), and a second copy of it underneath is one too many.
-	if (role !== "user") return;
-	caption.textContent = `“${text}”`;
-	caption.className = role;
-	clearTimeout(captionTimer);
-	captionTimer = setTimeout(() => {
-		caption.textContent = "";
-	}, 8000);
-};
+// The call's transcript is the conversation: the server records it and sends it back as
+// items (and journals it, so a turn that never reached the brain can be found).
+voice.onTranscript = (role, text) => meta.logVoice(role, text);
 voice.onNotice = (text) => {
 	detail = text;
 	refresh();

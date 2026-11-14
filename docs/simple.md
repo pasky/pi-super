@@ -106,21 +106,30 @@ call button and the history scrolls upward.
 
 ## Two layers, one text
 
-The realtime voice in simple mode is a **pure relay**: every user turn goes to the brain in
-the user's words — greetings, general-knowledge questions, one-word answers included —
-and the voice says nothing of its own beyond "Moment." Left to judge what is "small talk",
-it answered "who is the president" itself, so it never reached the brain or the screen.
-It also gets no catch-up request at the start of a call (the full app's voice asks super
-what it missed): that request landed in her conversation as one she never made. What the
-call heard and said goes to the journal (`voice: heard: …`), so a turn that never reached
-the brain can be told from one the brain answered.
+What she hears passes through two models: the brain (muaddib, or super) answers, and the
+realtime voice model (gpt-live) speaks. That has two consequences, both measured on real
+calls with `npm run test:call` (Czech speech from piper into a live gpt-live call, real
+muaddib behind it):
 
-What she hears passes through two models: muaddib (or super) writes the answer, and the
-realtime voice model reads it out. Left to itself the voice retells — shortens, rephrases
-— so the ear and the screen disagree. The simple voice prompt therefore has it read every
-update word for word, since the bubble on screen is that exact text; the voice's own words
-are kept to a brief "moment, let me see". The live caption under the conversation shows
-only her side (what the call heard), never a second copy of what is being read.
+* **Not every turn reaches the brain on its own.** gpt-live decides what to hand over, and
+  answers by reflex what it thinks it knows — "who is the president?", "how are you?", a
+  bare "yes". A turn it keeps is missing from the brain's memory for good. The voice prompt
+  explains *why* everything goes to the brain (memory, her screen, follow-ups, stale
+  knowledge) with examples, which helps; it does not make it reliable — the same prompt
+  delegated 2 of 5 turns in one call and 3 of 4 in the next. So pi-super closes the gap
+  itself (`forwardEveryTurn` in voice.ts): every turn the call heard that no hand-off
+  carried within 2.5 s is forwarded to the brain verbatim, duplicates dropped. With that,
+  every turn of every test call reached the brain. Its answer still goes into the call, as
+  an update on the last hand-off the voice did open; if the voice had already answered, she
+  may hear it twice, which beats it being forgotten.
+* **What she hears is not word for word what the brain wrote.** The prompt asks the voice to
+  read answers out like a note from a friend — all of it, smoothing allowed — and it mostly
+  does; it also adds its own filler. So the screen shows the call as it happened: what she
+  said and what the voice said (the call's transcript, recorded by the server as `voice`
+  items). The brain's own answer is shown too, in its own colour and labelled as the full
+  answer, only where the voice's words cover less than 60% of it; with no call up (a
+  reminder arriving while nobody is listening), it is shown as the plain answer. Her words
+  as handed to the brain are not shown twice.
 
 A small voice picker sits in the top-right corner (gpt-live's voices; remembered per
 phone; picking one during a call redials with it — the conversation lives in the brain,
