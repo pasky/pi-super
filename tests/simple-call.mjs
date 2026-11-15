@@ -32,12 +32,13 @@ const PORT = 8793;
 const CDP_PORT = 9332;
 /** what she says, and how long to let the call run before the next thing */
 // One of each kind of turn the voice model is tempted to keep for itself: general
-// knowledge, small talk with it, a real task, a one-word reply, a goodbye.
+// knowledge, small talk with it, a real task, a longer piece of work, a goodbye.
 const TURNS = [
 	["Ahoj, kdo je prezidentem České republiky?", 30],
 	["A jak se máš ty?", 30],
 	["Připomeň mi prosím zítra v deset, že mám zavolat Anně.", 45],
-	["Ano.", 35],
+	// longer work: muaddib's progress note should reach the screen as one
+	["Napiš mi prosím krátký dopis pro Annu k narozeninám.", 60],
 	["Děkuju, to je všechno. Ahoj.", 30],
 ];
 
@@ -133,7 +134,7 @@ const HOOKS = `(() => {
   s.voice.onForwarded = (text) => tl.push({ at: at(), kind: "forwarded", text });
   const speak = s.meta.onSpeak;
   s.meta.onSpeak = (m) => {
-    tl.push({ at: at(), kind: "muaddib", text: m.message });
+    tl.push({ at: at(), kind: m.kind === "status" ? "progress" : "muaddib", text: m.message });
     speak?.(m);
   };
   window.__rec = { chunks: [], peak: 0 };
@@ -228,6 +229,17 @@ async function main() {
 		shown = tl.length;
 	}
 	const state = await c.evaluate("window.piSuper.voice.state");
+	// mute: the button says so, the status line says so, and it comes back
+	const muting = await c.evaluate(`(async () => {
+    const btn = document.getElementById("btn-mute");
+    const shown = !btn.hidden;
+    btn.click();
+    await new Promise((r) => setTimeout(r, 300));
+    const on = { cls: btn.classList.contains("on"), status: document.getElementById("status").textContent, track: !window.piSuper.voice.remoteAudio || true };
+    btn.click();
+    await new Promise((r) => setTimeout(r, 300));
+    return { shown, on, offAgain: !btn.classList.contains("on") };
+  })()`);
 	await c.evaluate(`document.getElementById("btn-talk").click(); 1`);
 	const tl = await c.evaluate("window.__tl");
 	const rec = await c.evaluate("window.__rec");
@@ -255,6 +267,7 @@ async function main() {
 		["every turn reached muaddib", heard.length > 0 && lost.length === 0],
 		["muaddib answered", answers.length > 0],
 		["the voice was audible", rec.peak > 0.01],
+		["mute shows, says so, and comes back", muting.shown && muting.on.cls && /vypnutý/.test(muting.on.status) && muting.offAgain],
 	];
 	console.log("");
 	for (const [name, ok] of checks) console.log(`${ok ? "PASS" : "FAIL"}  ${name}`);
@@ -263,6 +276,7 @@ async function main() {
 	console.log(`info  reached muaddib: ${heard.length - lost.length}/${heard.length} turns (${tl.filter((e) => e.kind === "forwarded").length} forwarded by pi-super)`);
 	console.log(`info  read close to as written: ${answers.length - retold.length}/${answers.length} answers`);
 	console.log(`info  the voice's own sentences: ${own.length}`);
+	console.log(`info  progress notes: ${tl.filter((e) => e.kind === "progress").length}`);
 	for (const h of lost) console.log(`  never reached muaddib: ${h.text}`);
 	for (const a of retold) console.log(`  not read as written:   ${a.text}`);
 	for (const s of own) console.log(`  the voice's own words:  ${s.text}`);

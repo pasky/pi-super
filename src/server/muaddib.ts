@@ -25,7 +25,7 @@ export interface MuaddibOptions {
 /** muaddib's ipc room protocol (muaddib src/rooms/ipc/monitor.ts) */
 type Outbound =
 	| { type: "ready"; mynick: string }
-	| { type: "response"; id?: string; server: string; channel: string; text: string }
+	| { type: "response"; id?: string; server: string; channel: string; text: string; interim?: boolean }
 	| { type: "done"; id: string };
 
 interface Request {
@@ -203,8 +203,11 @@ export class MuaddibAgent extends EventEmitter implements ChatAgent {
 			case "response": {
 				const text = String(msg.text ?? "").trim();
 				if (!text) break;
-				this.push({ kind: "speak", id: 0, text, speech: "final" });
-				this.emit("speak", { message: text, kind: "final" });
+				// progress chatter is a status, not the answer: the voice gets it as context
+				// (gpt-live's commentary channel) rather than something to read out
+				const speech = msg.interim ? "status" : "final";
+				this.push({ kind: "speak", id: 0, text, speech });
+				this.emit("speak", { message: text, kind: speech });
 				break;
 			}
 			case "done":

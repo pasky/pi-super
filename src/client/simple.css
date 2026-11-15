@@ -137,6 +137,17 @@ body {
 	color: var(--dim);
 }
 
+/* the brain saying it is still on it: small, and gone once the answer is there */
+.chat.speak.progress {
+	align-self: flex-start;
+	background: none;
+	border: none;
+	padding: 0 16px;
+	color: var(--dim);
+	font-size: 0.8em;
+	font-style: italic;
+}
+
 .chat.system {
 	align-self: center;
 	color: var(--dim);
@@ -223,10 +234,17 @@ footer {
 	background: var(--wait);
 }
 
-#btn-hush {
-	width: min(26vw, 120px);
-	height: min(26vw, 120px);
+#btn-hush,
+#btn-mute {
+	width: min(24vw, 110px);
+	height: min(24vw, 110px);
 	background: var(--dim);
+}
+
+/* muted: impossible to miss, because a forgotten mute looks exactly like "it can't hear me" */
+#btn-mute.on {
+	background: var(--stop);
+	box-shadow: 0 0 0 5px #c0392b55;
 }
 
 @keyframes pulse {

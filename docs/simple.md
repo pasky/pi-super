@@ -131,6 +131,19 @@ muaddib behind it):
   reminder arriving while nobody is listening), it is shown as the plain answer. Her words
   as handed to the brain are not shown twice.
 
+**Buttons in a call.** Mute (left) switches her microphone off and back on; muted, the
+button turns red and the status line says so, because a forgotten mute looks exactly like
+"it can't hear me". "Přestaň" / Stop (right) interrupts the voice mid-sentence — the full
+app's *hush*: interruption is always deliberate, never guessed from her voice, since the
+voice talking over a cough is often right. A headset's play/pause button does the same.
+
+**Progress notes.** For longer work muaddib writes a short status (`agent.progress`); its
+ipc room flags those `interim`, so they arrive as a status rather than an answer: a small
+grey "still on it" line that gives way to the answer, and context for the voice (gpt-live's
+commentary channel) rather than text to read out. The profile's prompt asks for them in her
+language and addressed to her — the first one, before this, was an English note the model
+wrote to itself ("Tomorrow is 2026-11-15, Prague CET"), read out as if it were the answer.
+
 A small voice picker sits in the top-right corner (gpt-live's voices; remembered per
 phone; picking one during a call redials with it — the conversation lives in the brain,
 not in the call).

@@ -20,7 +20,9 @@ const hint = $("hint");
 const statusLine = $("status");
 const talk = $("btn-talk");
 const hush = $("btn-hush");
+const mute = $("btn-mute");
 $("hush-label").textContent = T.stop;
+let muted = false;
 hint.textContent = T.hint;
 
 /**
@@ -73,12 +75,17 @@ function decide(items: ChatItem[]): Map<number, ItemView> {
 			// already on screen as what the call heard (a nearby turn with the same words)
 			const echoed = heardIdx.some((h) => Math.abs(h - i) <= 4 && wordOverlap(it.text ?? "", items[h]?.text ?? "") >= 0.4);
 			out.set(it.id, { show: !echoed });
+		} else if (it.kind === "speak" && it.speech === "status") {
+			// "still on it": worth seeing while she waits, noise once the answer is there
+			const answered = items.slice(i + 1).some((a) => a.kind === "speak" && a.speech !== "status");
+			out.set(it.id, { show: !answered, className: "progress" });
 		} else if (it.kind === "speak") {
 			// what the voice said between the turn this answers and her next one
 			const from = heardIdx.filter((h) => h < i).at(-1) ?? -1;
 			const to = heardIdx.find((h) => h > i) ?? items.length;
 			const said = items
 				.slice(from + 1, to)
+				// (a status the voice mentioned is not a reading of this answer)
 				.filter((s) => s.kind === "voice" && s.role === "assistant")
 				.map((s) => s.text ?? "")
 				.join(" ");
@@ -112,10 +119,18 @@ function refresh(): void {
 	$("talk-icon").textContent = s === "idle" || s === "error" ? "📞" : "📴";
 	$("talk-label").textContent = s === "idle" ? T.talk : s === "error" ? T.retry : T.hangUp;
 	hush.hidden = s !== "live";
+	mute.hidden = s !== "live";
+	// a hang-up or a redial gives back a live microphone
+	if (s !== "live") muted = false;
+	mute.classList.toggle("on", muted);
+	$("mute-icon").textContent = muted ? "🔇" : "🎙";
+	$("mute-label").textContent = muted ? T.unmute : T.mute;
 	statusLine.classList.toggle("err", s === "error");
 	statusLine.textContent =
 		s === "error"
 			? T.failed
+			: s === "live" && muted
+				? T.muted
 			: s === "connecting"
 				? T.connecting
 				: busy
@@ -164,6 +179,15 @@ talk.onclick = () => {
 	void voice.start();
 };
 hush.onclick = () => voice.hush();
+mute.onclick = () => {
+	muted = voice.toggleMute();
+	refresh();
+};
+// a car kit or a watch can mute the call too (Android wrapper)
+voice.onMute = (m) => {
+	muted = m;
+	refresh();
+};
 
 /**
  * The voice's voice. Remembered per phone, and applied by redialling when a call is up,

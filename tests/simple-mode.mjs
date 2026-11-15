@@ -68,6 +68,8 @@ process.stdin.on("data", (chunk) => {
 	if (internal) return say({ type: "agent_settled" });
 	say({ type: "tool_execution_start", toolCallId: "a" + n, toolName: "speak", args: { message: "Of course, one moment.", kind: "ack" } });
 	say({ type: "tool_execution_end", toolCallId: "a" + n, toolName: "speak", result: { content: [] } });
+	say({ type: "tool_execution_start", toolCallId: "s" + n, toolName: "speak", args: { message: "Still writing it…", kind: "status" } });
+	say({ type: "tool_execution_end", toolCallId: "s" + n, toolName: "speak", result: { content: [] } });
 	say({ type: "tool_execution_start", toolCallId: "w" + n, toolName: "tmux_windows", args: {} });
 	say({ type: "tool_execution_end", toolCallId: "w" + n, toolName: "tmux_windows", result: { content: [{ type: "text", text: "{}" }] } });
 	say({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Opened window @3 and sent the task." } });
@@ -351,6 +353,7 @@ async function main() {
 	await said("assistant", "It is ready.");
 	await wait(1200);
 	await c.shot("simple-02c-captions");
+	const progress = await c.evaluate(`[...document.querySelectorAll("#convo .chat.progress")].map((n) => n.hidden)`);
 	const captions = await c.evaluate(`[...document.querySelectorAll("#convo .chat:not([hidden])")].slice(-6).map((n) => n.className + (n.dataset.label ? " [" + n.dataset.label + "]" : "") + ": " + n.textContent)`);
 	log("captions:", JSON.stringify(captions));
 
@@ -422,6 +425,7 @@ async function main() {
 				(tapped.state === "error" ? tapped.label === "Znovu" && /Nepovedlo se/.test(tapped.status) : tapped.label === "Zavěsit"),
 		],
 		["an empty conversation says hello", fresh.bubbles === 0 && fresh.hint],
+		["a progress note gives way to the answer", progress.length > 0 && progress.every((h) => h)],
 		["the journal records what the call heard", serverLog.includes("voice: heard: Kdo je prezident?")],
 		[
 			"in a call the screen shows what was said, and the brain's words only where the voice left them out",
