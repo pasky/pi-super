@@ -107,6 +107,12 @@ export interface VoiceOptions {
 	 * turn it keeps is missing from her screen and from the brain's memory for good.
 	 */
 	forwardEveryTurn?: boolean;
+	/**
+	 * Give the brain's progress notes to the voice to say, not just as context. The full
+	 * app's super narrates plenty of status nobody needs read out; simple mode's brain writes
+	 * one only when she would otherwise wait in silence, and then it is the point.
+	 */
+	speakStatus?: boolean;
 }
 
 interface SpeechRecognitionEventLike {
@@ -754,7 +760,7 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 			speakLocal(text);
 			return "sent";
 		}
-		const channel = kind === "status" ? "commentary" : "speakable";
+		const channel = kind === "status" && !options.speakStatus ? "commentary" : "speakable";
 		if (api.config?.delegation === "codex") {
 			// gpt-live only accepts our updates as context on a delegation *it* opened. Before
 			// the first user turn of a call there is none (a redial voids the old handle), and

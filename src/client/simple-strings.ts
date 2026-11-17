@@ -13,6 +13,7 @@ const en = {
 	stop: "Stop",
 	// above the brain's own answer, shown where the voice left something out
 	fullAnswer: "Full answer",
+	stillWorking: "Still working on it, just a moment longer.",
 	mute: "Mute",
 	unmute: "Unmute",
 	muted: "Your microphone is off. Tap the red button to talk again.",
@@ -42,6 +43,7 @@ const cs: SimpleStrings = {
 	hangUp: "Zavěsit",
 	stop: "Přestaň",
 	fullAnswer: "Celá odpověď",
+	stillWorking: "Pořád na tom pracuji, ještě chvilku.",
 	mute: "Ztlumit",
 	unmute: "Zapnout",
 	muted: "Mikrofon je vypnutý. Klepni na červené tlačítko a mluv.",

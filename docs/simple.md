@@ -137,12 +137,17 @@ button turns red and the status line says so, because a forgotten mute looks exa
 app's *hush*: interruption is always deliberate, never guessed from her voice, since the
 voice talking over a cough is often right. A headset's play/pause button does the same.
 
-**Progress notes.** For longer work muaddib writes a short status (`agent.progress`); its
-ipc room flags those `interim`, so they arrive as a status rather than an answer: a small
-grey "still on it" line that gives way to the answer, and context for the voice (gpt-live's
-commentary channel) rather than text to read out. The profile's prompt asks for them in her
-language and addressed to her — the first one, before this, was an English note the model
-wrote to itself ("Tomorrow is 2026-11-15, Prague CET"), read out as if it were the answer.
+**Progress notes.** Waiting on the phone in silence is where she would decide it is broken.
+For slow work muaddib writes a short status (`agent.progress`, nudged after 8 s in the
+grandma profile, whose prompt says that for her one is always worth it before anything
+slow, in her language and addressed to her — "Hledám ti spoje, ještě chvilku."). Its ipc
+room flags those `interim`: the voice says them (`speakStatus`), and the screen shows a
+small grey line that gives way to the answer. Measured: with the stock 20 s and "only when
+worth telling", a 36 s timetable lookup produced none; with this, one at 17 s. A long
+lookup can still go quiet after that one note, so pi-super has a floor of its own: with a
+request in flight and nothing said for 25 s, the voice says "Pořád na tom pracuji, ještě
+chvilku." — no model involved, so it cannot be skipped. On a 2-minute timetable lookup the
+longest silence she sat through was 29 s.
 
 A small voice picker sits in the top-right corner (gpt-live's voices; remembered per
 phone; picking one during a call redials with it — the conversation lives in the brain,

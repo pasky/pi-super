@@ -32,13 +32,13 @@ const PORT = 8793;
 const CDP_PORT = 9332;
 /** what she says, and how long to let the call run before the next thing */
 // One of each kind of turn the voice model is tempted to keep for itself: general
-// knowledge, small talk with it, a real task, a longer piece of work, a goodbye.
+// knowledge, small talk with it, a real task, slow work, a goodbye.
 const TURNS = [
 	["Ahoj, kdo je prezidentem České republiky?", 30],
 	["A jak se máš ty?", 30],
 	["Připomeň mi prosím zítra v deset, že mám zavolat Anně.", 45],
-	// longer work: muaddib's progress note should reach the screen as one
-	["Napiš mi prosím krátký dopis pro Annu k narozeninám.", 60],
+	// slow work (a timetable lookup): she should hear that it is still on it
+	["Kdy mi jede pozítří ráno vlak z Prahy do Olomouce? Nejlépe kolem deváté.", 95],
 	["Děkuju, to je všechno. Ahoj.", 30],
 ];
 
@@ -277,6 +277,15 @@ async function main() {
 	console.log(`info  read close to as written: ${answers.length - retold.length}/${answers.length} answers`);
 	console.log(`info  the voice's own sentences: ${own.length}`);
 	console.log(`info  progress notes: ${tl.filter((e) => e.kind === "progress").length}`);
+	// the longest she waited in silence: from a turn of hers, gaps between what the voice said,
+	// up to her next turn (silence after the answer is hers, not a wait)
+	let longestWait = 0;
+	for (const [i, h] of heard.entries()) {
+		const next = heard[i + 1] ? Number(heard[i + 1].at) : Infinity;
+		const times = [Number(h.at), ...said.map((e) => Number(e.at)).filter((t) => t > Number(h.at) && t < next)];
+		for (let k = 1; k < times.length; k++) longestWait = Math.max(longestWait, times[k] - times[k - 1]);
+	}
+	console.log(`info  longest wait in silence: ${longestWait.toFixed(0)}s`);
 	for (const h of lost) console.log(`  never reached muaddib: ${h.text}`);
 	for (const a of retold) console.log(`  not read as written:   ${a.text}`);
 	for (const s of own) console.log(`  the voice's own words:  ${s.text}`);

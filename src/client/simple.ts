@@ -107,8 +107,9 @@ function decide(items: ChatItem[]): Map<number, ItemView> {
 }
 
 const meta = createMeta(convo, { decide, speakPrefix: "", text: (item) => systemText(item) ?? item.text ?? "" });
-// the brain hears every turn, whatever the voice model decides (see VoiceOptions)
-const voice = createVoice(meta, { forwardEveryTurn: true });
+// the brain hears every turn, whatever the voice model decides, and she hears when it is
+// still working (see VoiceOptions)
+const voice = createVoice(meta, { forwardEveryTurn: true, speakStatus: true });
 
 let busy = false;
 let detail: string | undefined;
@@ -151,7 +152,29 @@ meta.onState = (state) => {
 	refresh();
 };
 // A spoken update with nobody on the line is still on the screen; that is all it can be.
-meta.onSpeak = ({ message, kind }) => void voice.pushUpdate(message, kind);
+meta.onSpeak = ({ message, kind }) => {
+	lineQuietSince = Date.now();
+	voice.pushUpdate(message, kind);
+};
+
+/**
+ * Silence on the line while the brain works is where she decides it is broken. The brain's
+ * own progress notes cover the start of slow work (muaddib nudges after a few seconds), but
+ * a long lookup can still leave half a minute of nothing — so after STILL_WORKING_MS of
+ * quiet with a request in flight, the voice says so itself. No model involved, so it cannot
+ * be skipped.
+ */
+const STILL_WORKING_MS = 25_000;
+let lineQuietSince = Date.now();
+setInterval(() => {
+	if (!busy || voice.state !== "live") {
+		lineQuietSince = Date.now();
+		return;
+	}
+	if (Date.now() - lineQuietSince < STILL_WORKING_MS) return;
+	lineQuietSince = Date.now();
+	voice.pushUpdate(T.stillWorking, "status");
+}, 1000);
 
 voice.onState = (_s, d) => {
 	detail = d;
@@ -162,7 +185,10 @@ voice.onState = (_s, d) => {
 };
 // The call's transcript is the conversation: the server records it and sends it back as
 // items (and journals it, so a turn that never reached the brain can be found).
-voice.onTranscript = (role, text) => meta.logVoice(role, text);
+voice.onTranscript = (role, text) => {
+	lineQuietSince = Date.now();
+	meta.logVoice(role, text);
+};
 voice.onNotice = (text) => {
 	detail = text;
 	refresh();
