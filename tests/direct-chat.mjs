@@ -173,6 +173,15 @@ async function main() {
 	check(status?.message === "Let me look.", "narration between tool calls goes as status");
 	check(tmux("capture-pane", "-p", "-t", piWin).includes("> hello there"), "it was typed into the pane, as a person would");
 
+	// two prompts back to back: paste and Enter are separate tmux calls, so without the pane
+	// lock they could interleave into one garbled prompt
+	from = c.msgs.length;
+	c.send({ t: "prompt", text: "first of two", source: "chat", target: piWin });
+	c.send({ t: "prompt", text: "second of two", source: "chat", target: piWin });
+	await c.next(isItem("assistant", "echo: second of two"), from);
+	const users = c.msgs.slice(from).filter(isItem("user")).map((m) => m.item.text);
+	check(users.join("|") === "first of two|second of two", `back-to-back prompts arrive whole and in order (${users.join("|")})`);
+
 	from = c.msgs.length;
 	c.send({ t: "prompt", text: "for super only", source: "chat", target: null });
 	const dropped = await c.next(isItem("system", "not sent"), from);
@@ -207,17 +216,30 @@ async function main() {
 	await wait(300);
 	tmux("send-keys", "-t", piInShell, `${process.execPath} ${fakePi}`, "Enter");
 	await wait(1000);
+	// a prompt sent right behind a switch reaches the conversation it was typed in
 	from = c.msgs.length;
 	c.send({ t: "target", window: piInShell });
+	c.send({ t: "prompt", text: "right after the switch", source: "chat", target: piInShell });
 	await c.next((m) => m.t === "init" && m.target?.window === piInShell, from);
-	tmux("send-keys", "-t", piInShell, "C-c");
+	await c.next(isItem("assistant", "echo: right after the switch"), from);
+	check(!tmux("capture-pane", "-p", "-t", piWin).includes("right after the switch"), "a prompt right behind a switch lands in the new pi, not the old");
+
+	// a split opened next to the pi must not redirect the typing
+	const piPane = tmux("display-message", "-p", "-t", piInShell, "#{pane_id}");
+	tmux("split-window", "-t", piInShell, "-c", PROJECT);
+	await wait(500);
+	from = c.msgs.length;
+	c.send({ t: "prompt", text: "still to the pi", source: "chat", target: piInShell });
+	await c.next(isItem("assistant", "echo: still to the pi"), from);
+	check(true, "the chat stays pinned to the pi's pane when another split becomes active");
+	tmux("send-keys", "-t", piPane, "C-c");
 	await wait(500);
 	from = c.msgs.length;
 	c.send({ t: "prompt", text: "echo PWNED", source: "chat", target: piInShell });
 	const notSent = await c.next(isItem("system", "not sent"), from);
 	check(/not running/.test(notSent.item.text), `a pi that exited to its shell is not typed at (${notSent.item.text})`);
 	await wait(500);
-	check(!tmux("capture-pane", "-p", "-t", piInShell).includes("PWNED"), "…and the shell never saw it");
+	check(!tmux("capture-pane", "-p", "-t", piPane).includes("PWNED"), "…and the shell never saw it");
 
 	from = c.msgs.length;
 	tmux("kill-window", "-t", piInShell);

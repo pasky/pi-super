@@ -87,6 +87,12 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 	/** the window asked for — carried by every (re)connect, so the first init is already the right chat */
 	let wanted = view.target;
 	let target: ChatTarget | undefined;
+	/**
+	 * The conversation the server is sending right now (null: super), which lags `wanted`
+	 * through a switch. Until they agree, whatever arrives belongs to the chat being left.
+	 */
+	let serverTarget: string | null | undefined;
+	const current = (): boolean => serverTarget === (wanted ?? null);
 
 	// Voice/chat input must survive a reconnect rather than vanish into a closed socket.
 	const outbox: string[] = [];
@@ -123,7 +129,7 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 			container.scrollTop = container.scrollHeight;
 		},
 		abort() {
-			post({ t: "abort" });
+			post({ t: "abort", target: wanted ?? null });
 		},
 		newSession() {
 			post({ t: "newSession" });
@@ -195,9 +201,14 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 
 	function connect(): void {
 		const proto = location.protocol === "https:" ? "wss:" : "ws:";
-		ws = new WebSocket(`${proto}//${location.host}/ws/meta${wanted ? `?target=${encodeURIComponent(wanted)}` : ""}`);
+		const dialled = wanted;
+		ws = new WebSocket(`${proto}//${location.host}/ws/meta${dialled ? `?target=${encodeURIComponent(dialled)}` : ""}`);
+		serverTarget = undefined;
 		ws.onopen = () => {
 			backoff = 500;
+			// switched while connecting: the URL asked for the old one. Before the outbox, which
+			// the server then delivers to the right conversation (prompts are addressed anyway).
+			if (wanted !== dialled) ws?.send(JSON.stringify({ t: "target", window: wanted ?? null }));
 			while (outbox.length > 0 && ws?.readyState === WebSocket.OPEN) ws.send(outbox.shift() as string);
 			if (document.hidden) ws?.send(JSON.stringify({ t: "inactive" }));
 			else markActive(true);
@@ -205,29 +216,34 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 		ws.onmessage = (ev) => {
 			const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
 			switch (msg.t) {
-				case "init":
+				case "init": {
+					// a server too old to know direct mode answers every target with super
+					if (!("target" in msg)) wanted = undefined;
+					const t = (msg.target as ChatTarget | null | undefined) ?? undefined;
+					serverTarget = t?.window ?? null;
+					// the chat being left, arriving late: the one asked for is on its way
+					if (!current()) break;
 					nodes.clear();
 					items.clear();
 					container.replaceChildren();
 					for (const item of msg.transcript as ChatItem[]) render(item);
-					target = (msg.target as ChatTarget | null | undefined) ?? undefined;
-					// a server too old to know direct mode answers every target with super
-					if (!target && wanted && !("target" in msg)) wanted = undefined;
+					target = t;
 					api.onTarget?.(target);
 					api.onState?.(msg.state as MetaState);
 					if (typeof msg.build === "string" && msg.build) api.onBuild?.(msg.build);
 					break;
+				}
 				case "pong":
 					if (typeof msg.build === "string" && msg.build) api.onBuild?.(msg.build);
 					break;
 				case "item":
-					render(msg.item as ChatItem);
+					if (current()) render(msg.item as ChatItem);
 					break;
 				case "state":
-					api.onState?.(msg.state as MetaState);
+					if (current()) api.onState?.(msg.state as MetaState);
 					break;
 				case "speak":
-					api.onSpeak?.(msg as unknown as { message: string; kind: string });
+					if (current()) api.onSpeak?.(msg as unknown as { message: string; kind: string });
 					break;
 				case "targetFailed":
 					if (msg.window === wanted) wanted = undefined;

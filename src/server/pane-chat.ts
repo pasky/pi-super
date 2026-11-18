@@ -261,7 +261,14 @@ export function procAvailable(): boolean {
  * so comm is "pi" whether it was started as `pi`, `node cli.js` or from a side-agent's
  * launch script (whose pane tmux names after the script's bash).
  */
-export function findPi(panePid: number): PiProcess | undefined {
+export function findPi(panePid: number, paneTty?: string): PiProcess | undefined {
+	let tty: number | undefined;
+	try {
+		tty = paneTty ? statSync(paneTty).rdev : undefined;
+	} catch {
+		// no such tty: nothing in this pane can own it
+		return undefined;
+	}
 	const queue = [panePid];
 	for (let i = 0; i < queue.length && i < 200; i++) {
 		const pid = queue[i]!;
@@ -279,7 +286,9 @@ export function findPi(panePid: number): PiProcess | undefined {
 					pid,
 					cwd: readlinkSync(`/proc/${pid}/cwd`),
 					env,
-					foreground: f[0] !== "T" && f[2] === f[5],
+					// its own group is the terminal's foreground group — and that terminal is this
+					// pane's, not one it was handed elsewhere (a pi inside an ssh, say)
+					foreground: f[0] !== "T" && f[2] === f[5] && (tty === undefined || Number(f[4]) === tty),
 					// field 22 overall, 20th after the comm
 					startedAt: bootTime() + (Number(f[19]) / 100) * 1000,
 				};
@@ -373,6 +382,8 @@ export function screenScore(sessionTail: string, lines: string[]): number {
 const TAIL_BYTES = 96 * 1024;
 /** a cold start in a crowded session dir scores at most this many files */
 const MAX_COLD_CANDIDATES = 200;
+/** fresh files weighed per probe (a pi's subagents can write many at once) */
+const MAX_CHALLENGERS = 20;
 
 /**
  * Which session file a pi that does not publish one (see PaneChat.probe) is writing.
@@ -398,7 +409,8 @@ export class SessionLocator {
 			const header = JSON.parse(readHead(file, 4096).split("\n", 1)[0] ?? "") as { type?: string; cwd?: string };
 			cwd = header.type === "session" && header.cwd ? resolve(header.cwd) : null;
 		} catch {
-			cwd = null;
+			// half-written (pi creating it right now) or unreadable: ask again next time
+			return null;
 		}
 		if (this.headers.size > 5000) this.headers.clear();
 		this.headers.set(file, cwd);
@@ -438,11 +450,14 @@ export class SessionLocator {
 			const challengers = ours.filter((f) => f.file !== this.current && f.mtime > this.seen);
 			this.seen = Math.max(this.seen, newest);
 			if (challengers.length === 0) return this.current;
+			// Strictly better by a margin: two sessions that each happen to match a stray line
+			// would otherwise take turns, and every turn re-sends the whole chat.
+			const held = await score(this.current);
 			let best = this.current;
-			let bestScore = await score(this.current);
-			for (const c of challengers) {
+			let bestScore = held;
+			for (const c of challengers.slice(0, MAX_CHALLENGERS)) {
 				const s = await score(c.file);
-				if (s > bestScore) [best, bestScore] = [c.file, s];
+				if (s > bestScore && (s >= held + 2 || held === 0)) [best, bestScore] = [c.file, s];
 			}
 			this.current = best;
 			return best;
@@ -451,12 +466,12 @@ export class SessionLocator {
 		// Cold: a pi that has talked since it started wrote its file since then, so those go
 		// first; one that has only been resumed could be on any of them.
 		this.seen = newest;
-		const recent = ours.filter((f) => f.mtime >= startedAt - 5000);
-		const pool = recent.length > 0 ? recent : ours.slice(0, MAX_COLD_CANDIDATES);
-		if (pool.length <= 1) {
-			this.current = pool[0]?.file;
+		if (ours.length <= 1) {
+			this.current = ours[0]?.file;
 			return this.current;
 		}
+		const recent = ours.filter((f) => f.mtime >= startedAt - 5000).slice(0, MAX_CHALLENGERS);
+		const pool = recent.length > 0 ? recent : ours.slice(0, MAX_COLD_CANDIDATES);
 		let best = pool[0]!.file;
 		let bestScore = await score(best);
 		for (const c of pool.slice(1)) {
@@ -495,29 +510,58 @@ const PROBE_FORMAT = [
 	"#{@agent_session}",
 	"#{pane_current_command}",
 	"#{pane_in_mode}",
+	"#{pane_tty}",
 ].join("\n");
+
+/** a session file is read from its end, so one huge session cannot stall the server */
+const LOAD_BYTES = 8 * 1024 * 1024;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * One submission per pane at a time, whoever sends it: paste and Enter are two tmux calls,
+ * and two prompts interleaved between them would be one garbled prompt (or one sent early).
+ */
+const paneLocks = new Map<string, Promise<void>>();
+async function withPaneLock<T>(pane: string, fn: () => Promise<T>): Promise<T> {
+	const before = paneLocks.get(pane) ?? Promise.resolve();
+	let release!: () => void;
+	const mine = new Promise<void>((r) => (release = r));
+	const chained = before.then(() => mine);
+	paneLocks.set(pane, chained);
+	await before;
+	try {
+		return await fn();
+	} finally {
+		release();
+		if (paneLocks.get(pane) === chained) paneLocks.delete(pane);
+	}
+}
+
+/**
  * One direct conversation, for one client. Events: item, state, speak, reset (the session
- * changed under us: re-send the whole transcript), gone (the window no longer exists).
+ * changed under us: re-send the whole transcript), gone (the pane no longer exists).
+ *
+ * Addressed by window, pinned to a pane: the window's pi is whatever pane was active when
+ * the chat opened, and switching the active split later must not redirect the typing.
  */
 export class PaneChat extends EventEmitter {
 	private view = new SessionView();
-	private readonly locator = new SessionLocator();
+	private locator = new SessionLocator();
 	private file: string | undefined;
+	private ino = 0;
 	private offset = 0;
-	private partial = "";
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private ticking = false;
 	private lastProbe = 0;
 	private agentState = "";
 	private paneCmd = "";
 	private inMode = false;
+	private paneTty = "";
 	private pi: PiProcess | undefined;
 	private piWasRunning = true;
 	private lastState = "";
+	private started = false;
 	private disposed = false;
 	target: PaneTarget | undefined;
 
@@ -533,8 +577,10 @@ export class PaneChat extends EventEmitter {
 	}
 
 	get running(): boolean {
-		// Without /proc only tmux can say, and it can say less: a side-agent pane is "bash".
-		return procAvailable() ? this.pi !== undefined : this.paneCmd === "pi" || this.agentState !== "";
+		// Without /proc only tmux can say, and only the pane's command is evidence enough to
+		// type at: a window's @agent_state can outlive its pi, and the shell left behind would
+		// run whatever we typed.
+		return procAvailable() ? this.pi !== undefined : this.paneCmd === "pi";
 	}
 
 	get state(): { running: boolean; busy: boolean } {
@@ -546,8 +592,10 @@ export class PaneChat extends EventEmitter {
 	/** Resolves once the transcript is loaded; rejects if the window holds no pi. */
 	async start(): Promise<void> {
 		await this.probe();
+		if (this.disposed) throw new Error("closed");
 		if (!this.target) throw new Error(`no such window: ${this.window}`);
 		if (!this.running) throw new Error("there is no pi running in that window");
+		this.started = true;
 		this.lastState = JSON.stringify(this.state);
 		this.timer = setInterval(() => void this.tick(), TAIL_MS);
 		this.timer.unref?.();
@@ -582,22 +630,26 @@ export class PaneChat extends EventEmitter {
 	/** Where the pane is, what runs in it and which session file that is. */
 	private async probe(): Promise<void> {
 		this.lastProbe = Date.now();
-		const out = await this.tmux.tryRun(["display-message", "-p", "-t", this.window, PROBE_FORMAT]);
+		const out = await this.tmux.tryRun(["display-message", "-p", "-t", this.target?.pane ?? this.window, PROBE_FORMAT]);
 		if (this.disposed) return;
 		const f = out?.split("\n");
-		if (!f || f.length < 7 || !f[0]) {
+		if (!f || f.length < 8 || !f[0]) {
 			if (this.target) this.emit("gone");
 			this.target = undefined;
+			this.pi = undefined;
 			return;
 		}
-		const [pane, panePid, cwd, agentState, published, paneCmd, inMode] = f as [string, string, string, string, string, string, string];
+		const [pane, panePid, cwd, agentState, published, paneCmd, inMode, paneTty] = f as [string, string, string, string, string, string, string, string];
 		this.agentState = agentState;
 		this.paneCmd = paneCmd;
 		this.inMode = inMode === "1";
-		this.pi = procAvailable() ? findPi(Number(panePid)) : undefined;
+		this.paneTty = paneTty;
+		const prevPid = this.pi?.pid;
+		this.pi = procAvailable() ? findPi(Number(panePid), paneTty) : undefined;
 		const piCwd = this.pi?.cwd ?? cwd;
-		if (!this.target || this.target.pane !== pane || this.target.cwd !== piCwd) {
+		if (!this.target || this.target.cwd !== piCwd) {
 			const project = await projectOf(piCwd);
+			if (this.disposed) return;
 			this.target = {
 				window: this.window,
 				pane,
@@ -607,11 +659,14 @@ export class PaneChat extends EventEmitter {
 		}
 		if (this.running !== this.piWasRunning) {
 			this.piWasRunning = this.running;
-			const note = this.view.push({ kind: "system", text: this.running ? "pi is running again" : "pi is no longer running in this window" });
-			this.emit("item", note);
+			this.note(this.running ? "pi is running again" : "pi is no longer running in this window");
+		} else if (prevPid !== undefined && this.pi && this.pi.pid !== prevPid) {
+			// a different pi: what the old one was writing says nothing about this one
+			this.note("a new pi is running in this window");
+			this.locator = new SessionLocator();
 		}
-		// A pi that publishes its session file (tmux-agent-state does, as @agent_session) is
-		// exact; otherwise the file is inferred, and only while a pi is there to infer it from.
+		// A pi that publishes its session file (@agent_session, see README) is exact;
+		// otherwise the file is inferred, and only while a pi is there to infer it from.
 		let file = published || undefined;
 		if (!file && this.pi) {
 			const pi = this.pi;
@@ -621,51 +676,71 @@ export class PaneChat extends EventEmitter {
 		}
 		if (this.disposed) return;
 		if (file && file !== this.file) {
-			const first = this.file === undefined;
 			this.load(file);
-			if (!first) this.emit("reset");
+			// including the first file found after start(): a new session is only written once
+			// it has an answer, and that answer would otherwise never reach the screen
+			if (this.started) this.emit("reset");
 		}
 	}
 
 	private load(file: string): void {
 		this.file = file;
-		this.partial = "";
-		let buf: Buffer;
+		let text = "";
+		let end = 0;
 		try {
-			buf = readFileSync(file);
+			const fd = openSync(file, "r");
+			try {
+				const st = statSync(file);
+				this.ino = st.ino;
+				const start = Math.max(0, st.size - LOAD_BYTES);
+				const buf = Buffer.alloc(st.size - start);
+				const n = readSync(fd, buf, 0, buf.length, start);
+				const last = buf.subarray(0, n).lastIndexOf(0x0a) + 1;
+				// read from the middle: the first line is a fragment, and the branch walk simply
+				// stops where the window does
+				const first = start > 0 ? buf.indexOf(0x0a) + 1 : 0;
+				text = buf.subarray(first, Math.max(first, last)).toString("utf8");
+				end = start + last;
+			} finally {
+				closeSync(fd);
+			}
 		} catch {
 			// pi only creates the file once the conversation has an answer in it
-			buf = Buffer.alloc(0);
+			this.ino = 0;
 		}
-		const end = buf.lastIndexOf(0x0a) + 1;
-		this.view = SessionView.fromText(buf.subarray(0, end).toString("utf8"));
+		this.view = SessionView.fromText(text);
 		this.offset = end;
+	}
+
+	private reload(): void {
+		if (!this.file) return;
+		this.load(this.file);
+		this.emit("reset");
 	}
 
 	private tail(): void {
 		const file = this.file;
 		if (!file) return;
-		let size: number;
+		let st: { size: number; ino: number };
 		try {
-			size = statSync(file).size;
+			st = statSync(file);
 		} catch {
 			return; // not written yet
 		}
-		if (size < this.offset) {
-			this.load(file);
-			this.emit("reset");
-			return;
-		}
-		if (size === this.offset) return;
+		// replaced (a rewrite is a new inode) or cut short: what we hold describes another file
+		if ((this.ino && st.ino !== this.ino) || st.size < this.offset) return this.reload();
+		if (st.size === this.offset) return;
+		if (!this.ino) this.ino = st.ino;
+		if (st.size - this.offset > LOAD_BYTES) return this.reload();
 		const fd = openSync(file, "r");
 		let chunk: string;
 		try {
-			const buf = Buffer.alloc(size - this.offset);
+			const buf = Buffer.alloc(st.size - this.offset);
 			const n = readSync(fd, buf, 0, buf.length, this.offset);
+			// up to the last complete line; a line being written is read whole next time
 			const end = buf.subarray(0, n).lastIndexOf(0x0a) + 1;
-			chunk = this.partial + buf.subarray(0, end).toString("utf8");
+			chunk = buf.subarray(0, end).toString("utf8");
 			this.offset += end;
-			this.partial = "";
 		} finally {
 			closeSync(fd);
 		}
@@ -680,9 +755,7 @@ export class PaneChat extends EventEmitter {
 			}
 			if (!this.view.append(entry, out)) {
 				// the user moved in the tree: the conversation on screen is a different one now
-				this.load(file);
-				this.emit("reset");
-				return;
+				return this.reload();
 			}
 		}
 		for (const item of out.items) this.emit("item", item);
@@ -700,23 +773,40 @@ export class PaneChat extends EventEmitter {
 	 * follow-up said mid-turn means anyway.
 	 */
 	async prompt(text: string): Promise<void> {
-		await this.probe();
-		const target = this.target;
-		if (!target) throw new Error("that window is gone");
+		const pane = this.target?.pane;
+		if (!pane) throw new Error("that window is gone");
+		await withPaneLock(pane, async () => {
+			if (this.disposed) throw new Error("this chat was closed");
+			await this.probe();
+			this.assertTypable();
+			// copy-mode would swallow the paste as navigation keys
+			if (this.inMode) await this.tmux.run(["copy-mode", "-q", "-t", pane]);
+			await this.tmux.pasteText(pane, text, { bracketed: true });
+			await sleep(150);
+			// Again, right before the one key that would make a shell *run* the text: pi may have
+			// exited in between. A paste that lands at a prompt just sits on the line.
+			this.pi = procAvailable() && this.pi ? findPi(this.pi.pid, this.paneTty) : this.pi;
+			this.assertTypable();
+			await this.tmux.sendKeys(pane, ["Enter"]);
+		});
+		if (this.state.busy) this.note(`queued for pi (it is still working): ${clip(text.replace(/\s+/g, " "), 80)}`);
+	}
+
+	private assertTypable(): void {
+		if (!this.target) throw new Error("that window is gone");
 		// Typing into whatever replaced pi — a shell, most likely — would *run* the prompt.
 		if (!this.running) throw new Error("pi is not running in that window any more");
 		if (this.pi && !this.pi.foreground) throw new Error("pi is not in the foreground of that window (suspended, or running a shell)");
-		// copy-mode would swallow the paste as navigation keys
-		if (this.inMode) await this.tmux.run(["copy-mode", "-q", "-t", target.pane]);
-		await this.tmux.pasteText(target.pane, text, { bracketed: true });
-		await sleep(150);
-		await this.tmux.sendKeys(target.pane, ["Enter"]);
-		if (this.state.busy) this.note(`queued for pi (it is still working): ${clip(text.replace(/\s+/g, " "), 80)}`);
 	}
 
 	/** Esc is pi's interrupt — only while it works: idle, a second Esc opens its session tree. */
 	async abort(): Promise<void> {
-		if (this.target && this.state.busy) await this.tmux.sendKeys(this.target.pane, ["Escape"]);
+		const pane = this.target?.pane;
+		if (!pane) return;
+		await withPaneLock(pane, async () => {
+			await this.probe();
+			if (this.running && this.pi?.foreground !== false && this.state.busy) await this.tmux.sendKeys(pane, ["Escape"]);
+		});
 	}
 
 	/** The tail of the conversation, for a voice call that has to join it mid-way. */

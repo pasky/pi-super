@@ -121,6 +121,10 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	const metaClients = new Set<WebSocket>();
 	/** chat clients talking straight to a pi in a window (direct mode) rather than to super */
 	const directClients = new Map<WebSocket, PaneChat>();
+	/** chat clients between conversations: in neither super's broadcast nor a pi's */
+	const switching = new Set<WebSocket>();
+	/** not in super's conversation right now */
+	const offSuper = (ws: WebSocket): boolean => directClients.has(ws) || switching.has(ws);
 	const inactiveMetaClients = new Set<WebSocket>();
 	/** Last foreground/interacting browser; meta UI commands must never move every client. */
 	let activeMetaClient: WebSocket | undefined;
@@ -168,7 +172,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 
 	const broadcastMeta = (msg: unknown) => {
 		const data = JSON.stringify(msg);
-		for (const ws of metaClients) if (ws.readyState === WebSocket.OPEN && !directClients.has(ws)) ws.send(data);
+		for (const ws of metaClients) if (ws.readyState === WebSocket.OPEN && !offSuper(ws)) ws.send(data);
 	};
 	meta.on("item", (item: ChatItem) => {
 		if (item.kind === "system") log(`meta: ${item.text}`);
@@ -186,8 +190,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		// doing nothing is better than switching the wrong person's desktop or phone.
 		// a client in direct mode is not in super's conversation, so not one super can steer
 		const target = chooseActiveMetaClient(
-			[...metaClients].filter((ws) => !directClients.has(ws)),
-			activeMetaClient && !directClients.has(activeMetaClient) ? activeMetaClient : undefined,
+			[...metaClients].filter((ws) => !offSuper(ws)),
+			activeMetaClient && !offSuper(activeMetaClient) ? activeMetaClient : undefined,
 			inactiveMetaClients,
 		);
 		if (!target) {
@@ -684,11 +688,17 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				if (asked && voice.provider === "codex" && CODEX_VOICES.includes(asked)) voice.voice = asked;
 				const sdp = (await readBody(req, 1024 * 1024)).toString("utf8");
 				const direct = url.searchParams.get("target");
+				const dictation = url.searchParams.get("mode") === "dictation";
+				const briefing = direct && !simple && !dictation ? await directInstructions(direct) : undefined;
+				// a call meant to be one pi's voice must not quietly become super's instead
+				if (direct && !simple && !dictation && !briefing) {
+					sendJson(res, 409, { error: "can't call that window's pi: it is not running there" });
+					return;
+				}
 				// same session, different job: ?mode=dictation asks the model to be a microphone
-				const instructions =
-					url.searchParams.get("mode") === "dictation"
-						? dictationInstructions(cfg.metaDir, await screenVocabulary(url))
-						: ((direct && !simple && (await directInstructions(direct))) ||
+				const instructions = dictation
+					? dictationInstructions(cfg.metaDir, await screenVocabulary(url))
+					: (briefing ||
 							// No catch-up request in simple mode: the voice there is a pure relay that needs no
 							// context, and the request would land in her conversation as one she never made.
 							voiceInstructions(cfg.metaDir, simple ? 0 : meta.conversationTurns, simple ? "simple-voice-prompt.md" : undefined, simple ? cfg.lang : undefined));
@@ -1059,16 +1069,19 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			directClients.delete(ws);
 			// only a tmux window id: anything else is somebody probing our tmux targets
 			if (!window || simple || !/^@\d+$/.test(window)) {
+				switching.delete(ws);
 				if (window) send({ t: "targetFailed", window, error: simple ? "not in simple mode" : "bad window id" });
 				sendInit();
 				return;
 			}
+			switching.add(ws);
 			const chat = new PaneChat(tmux, window);
 			try {
 				await chat.start();
 			} catch (err) {
 				chat.dispose();
 				if (gen !== targetGen) return;
+				switching.delete(ws);
 				log(`meta ws: ${ip} direct chat with ${window} refused: ${String((err as Error).message)}`);
 				send({ t: "targetFailed", window, error: String((err as Error).message) });
 				sendInit();
@@ -1078,6 +1091,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				chat.dispose();
 				return;
 			}
+			switching.delete(ws);
 			directClients.set(ws, chat);
 			log(`meta ws: ${ip} talking directly to ${window} (${chat.target?.label})`);
 			chat.on("item", (item: ChatItem) => send({ t: "item", item }));
@@ -1095,6 +1109,15 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			});
 			sendInit();
 		};
+		/** Does this message belong to the conversation the client is in now? (unaddressed: yes) */
+		const addressedHere = (msg: Record<string, unknown>): boolean => {
+			if (!("target" in msg)) return true;
+			const meant = typeof msg.target === "string" ? msg.target : null;
+			return !switching.has(ws) && meant === (directClients.get(ws)?.window ?? null);
+		};
+		/** A note for this client only: super's transcript is every super client's. */
+		let privateId = 0;
+		const privateNote = (text: string): void => send({ t: "item", item: { kind: "system", id: -++privateId, text } });
 		/**
 		 * Messages are handled strictly in order, each after the retarget before it has
 		 * landed: a prompt sent right behind a switch (or flushed from the outbox right behind
@@ -1127,12 +1150,9 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					const direct = directClients.get(ws);
 					// a prompt says which conversation it was typed in; one that outlived a switch
 					// is dropped rather than typed into some other pi (or told to super)
-					const meant = "target" in msg ? (typeof msg.target === "string" ? msg.target : null) : undefined;
-					if (meant !== undefined && meant !== (direct?.window ?? null)) {
-						log(`meta ws: ${ip} dropped a prompt meant for ${meant ?? "super"}: ${preview(String(msg.text ?? ""))}`);
-						const note = `not sent — it was meant for ${meant ?? "super"}, and this chat has moved on: ${preview(String(msg.text ?? ""))}`;
-						if (direct) direct.note(note);
-						else meta.note(note);
+					if (!addressedHere(msg)) {
+						log(`meta ws: ${ip} dropped a prompt meant for ${String(msg.target ?? "super")}: ${preview(String(msg.text ?? ""))}`);
+						privateNote(`not sent — it was meant for ${String(msg.target ?? "super")}, and this chat has moved on: ${preview(String(msg.text ?? ""))}`);
 						break;
 					}
 					if (direct) {
@@ -1142,7 +1162,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 						// The pi reads it as typed text, so say where it came from: a transcript is
 						// worded loosely and may be misheard, which is worth knowing when answering.
 						const typed = msg.source === "voice" || msg.source === "forwarded" ? `[voice] ${text}` : text;
-						direct.prompt(typed).catch((err: Error) => direct.note(`not sent: ${err.message}`));
+						// awaited: the next message (a switch, another prompt) waits until this one is in
+						await direct.prompt(typed).catch((err: Error) => direct.note(`not sent: ${err.message}`));
 						break;
 					}
 					// A prompt identifies its client, but a background client remains ineligible;
@@ -1163,7 +1184,9 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					break;
 				}
 				case "abort":
-					if (directClients.has(ws)) void directClients.get(ws)?.abort().catch(() => {});
+					// an Esc meant for one pi must not interrupt another one's work
+					if (!addressedHere(msg)) break;
+					if (directClients.has(ws)) await directClients.get(ws)?.abort().catch(() => {});
 					else meta.abort();
 					break;
 				// What the call actually heard and said. Only the journal gets it: without it,
@@ -1201,6 +1224,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			targetGen++;
 			directClients.get(ws)?.dispose();
 			directClients.delete(ws);
+			switching.delete(ws);
 			if (activeMetaClient === ws) activeMetaClient = undefined;
 			inactiveMetaClients.delete(ws);
 			if (metaClients.delete(ws)) log(`meta ws: ${ip} disconnected`);

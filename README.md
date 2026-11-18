@@ -94,15 +94,15 @@ type at all once pi is no longer in the foreground there (exited to a shell, sus
 
 The session file is found without any setup (the pane's process tree, pi's session-dir rules,
 and what is on its screen when several sessions could be it). A pi that publishes its file
-as the tmux option `@agent_session` is found exactly — e.g. in a global extension:
+as the tmux pane option `@agent_session` is found exactly — e.g. in a global extension:
 
 ```ts
 const pane = process.env.TMUX_PANE;
 pi.on("session_start", (_e, ctx) => {
 	const file = ctx.sessionManager.getSessionFile();
-	if (pane && file) execFile("tmux", ["set-option", "-w", "-t", pane, "@agent_session", file]);
+	if (pane && file) execFile("tmux", ["set-option", "-p", "-t", pane, "@agent_session", file]);
 });
-pi.on("session_shutdown", () => pane && execFileSync("tmux", ["set-option", "-wu", "-t", pane, "@agent_session"]));
+pi.on("session_shutdown", () => pane && execFileSync("tmux", ["set-option", "-pu", "-t", pane, "@agent_session"]));
 ```
 
 YMMV, but pi-super is best combined with [**pi-side-agents**](https://github.com/pasky/pi-side-agents) that allow seamless

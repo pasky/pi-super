@@ -1104,6 +1104,18 @@ test("SessionLocator: the screen picks among a cwd's sessions, and the pick stic
 	screen = "brand new conversation about something";
 	assert.equal(await locator.locate(dir, "/p", now - 3_600_000, async () => screen), fresh);
 	assert.equal(await new SessionLocator().locate(dir, "/nowhere", 0, async () => ""), undefined);
+	// A resumed old session, idle since this pi started, while some other pi wrote a fresher
+	// file in the same cwd: the one fresh file is not the answer just for being the only one.
+	const dir2 = tempDir("pi-super-sessions-");
+	const put = (name, text, mtime) => {
+		const file = join(dir2, name);
+		writeFileSync(file, `${header("/q")}\n${msg("a", null, { role: "assistant", content: [{ type: "text", text }] })}\n`);
+		utimesSync(file, mtime / 1000, mtime / 1000);
+		return file;
+	};
+	const resumed = put("old.jsonl", "what this pi resumed and still shows on screen", now - 86_400_000);
+	put("new.jsonl", "what another pi in this directory wrote", now);
+	assert.equal(await new SessionLocator().locate(dir2, "/q", now - 60_000, async () => "what this pi resumed and still shows on screen"), resumed);
 });
 
 test("directVoiceInstructions names the project and carries the conversation's tail", () => {

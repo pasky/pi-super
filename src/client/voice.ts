@@ -183,6 +183,10 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 	let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
 	let hushedAt = 0;
+	/** the target the current speech session was briefed for (see redial) */
+	let briefedFor: string | undefined;
+	/** a redial keeps the user's mute: the new microphone must not open behind their back */
+	let keepMuted = false;
 	/** when the user last finished a turn */
 	let lastUserTurnAt = 0;
 	/** what reached the meta agent lately and how: hand-offs, and turns we forwarded ourselves */
@@ -332,7 +336,8 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 
 			const query = new URLSearchParams();
 			if (api.preferredVoice) query.set("voice", api.preferredVoice);
-			if (api.target) query.set("target", api.target);
+			briefedFor = api.target;
+			if (briefedFor) query.set("target", briefedFor);
 			const res = await fetch(`/api/voice/offer${query.size ? `?${query}` : ""}`, {
 				method: "POST",
 				headers: { "content-type": "application/sdp" },
@@ -354,6 +359,12 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 			nativeCall.active();
 			setState("live");
 			applySystemMute();
+			if (keepMuted) {
+				keepMuted = false;
+				api.onMute?.(applyMute(true));
+			}
+			// the chat switched brains while this dial was under way
+			if (api.target !== briefedFor) redial();
 		} catch (err) {
 			if (stale()) return;
 			// Mid-reconnect we keep trying: the mic may simply be held by a real phone call,
@@ -367,8 +378,13 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 		}
 	}
 
+	/**
+	 * Only from a call that is up: an attempt still in flight has its own stale-checks that
+	 * would hang up the call that replaced it, so connect() redials itself once it lands.
+	 */
 	function redial(): void {
-		if (state !== "live" && state !== "connecting") return;
+		if (state !== "live") return;
+		keepMuted = isMuted();
 		if (reconnectTimer) clearTimeout(reconnectTimer);
 		reconnectTimer = undefined;
 		reconnectAttempts = 0;
@@ -515,6 +531,10 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 		nativeCall.active();
 		setState("live");
 		applySystemMute();
+		if (keepMuted) {
+			keepMuted = false;
+			api.onMute?.(applyMute(true));
+		}
 	}
 
 	function speakLocal(text: string): void {
@@ -551,6 +571,8 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 		muted = false;
 		if (recognition) {
 			recognition.onend = null;
+			// a final result from the old session would be sent to whatever the chat is now
+			recognition.onresult = null;
 			try {
 				recognition.stop();
 			} catch {
@@ -586,6 +608,7 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 		generation++;
 		// a reconnect keeps held updates (same call, same conversation); hanging up does not
 		queuedUpdates.length = 0;
+		keepMuted = false;
 		if (reconnectTimer) clearTimeout(reconnectTimer);
 		reconnectTimer = undefined;
 		reconnectAttempts = 0;
