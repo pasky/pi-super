@@ -82,7 +82,8 @@ export class SessionView {
 	/** inferred from the last message: pi owes an assistant reply */
 	busy = false;
 
-	static fromText(text: string): SessionView {
+	/** `out`, if given, collects what a live reader would have been told, in order. */
+	static fromText(text: string, out?: { items: ChatItem[]; speak: Speak[] }): SessionView {
 		const view = new SessionView();
 		const entries: SessionEntry[] = [];
 		for (const line of text.split("\n")) {
@@ -108,7 +109,7 @@ export class SessionView {
 			}
 			path.reverse();
 		}
-		for (const e of path) view.apply(e);
+		for (const e of path) view.apply(e, out);
 		view.leaf = last?.id;
 		return view;
 	}
@@ -226,7 +227,7 @@ export interface PiProcess {
 	pid: number;
 	cwd: string;
 	env: Record<string, string>;
-	/** pi owns the terminal: not suspended, not behind a subshell it spawned */
+	/** pi owns the terminal: not suspended, not behind a subshell or an editor it spawned */
 	foreground: boolean;
 	/** epoch ms */
 	startedAt: number;
@@ -282,13 +283,24 @@ export function findPi(panePid: number, paneTty?: string): PiProcess | undefined
 					const eq = kv.indexOf("=");
 					if (eq > 0) env[kv.slice(0, eq)] = kv.slice(eq + 1);
 				}
+				// pi's tools run detached, in groups of their own; a child in pi's own group shares
+				// its terminal — the external editor (Ctrl-G) is exactly that, and it is the
+				// editor, not pi, that would read a paste then
+				const sharing = children(pid).some((c) => {
+					try {
+						const cs = readFileSync(`/proc/${c}/stat`, "utf8");
+						return cs.slice(cs.lastIndexOf(")") + 2).split(" ")[2] === f[2];
+					} catch {
+						return false;
+					}
+				});
 				return {
 					pid,
 					cwd: readlinkSync(`/proc/${pid}/cwd`),
 					env,
 					// its own group is the terminal's foreground group — and that terminal is this
 					// pane's, not one it was handed elsewhere (a pi inside an ssh, say)
-					foreground: f[0] !== "T" && f[2] === f[5] && (tty === undefined || Number(f[4]) === tty),
+					foreground: f[0] !== "T" && f[2] === f[5] && (tty === undefined || Number(f[4]) === tty) && !sharing,
 					// field 22 overall, 20th after the comm
 					startedAt: bootTime() + (Number(f[19]) / 100) * 1000,
 				};
@@ -401,6 +413,8 @@ export class SessionLocator {
 	private current: string | undefined;
 	/** newest mtime already weighed against `current` */
 	private seen = 0;
+	/** the screen a full rescan last looked at, so an unmatched screen costs one rescan, not one per probe */
+	private lastRescan = "";
 
 	private cwdOf(file: string): string | null {
 		let cwd = this.headers.get(file);
@@ -449,7 +463,23 @@ export class SessionLocator {
 		if (this.current && ours.some((f) => f.file === this.current)) {
 			const challengers = ours.filter((f) => f.file !== this.current && f.mtime > this.seen);
 			this.seen = Math.max(this.seen, newest);
-			if (challengers.length === 0) return this.current;
+			if (challengers.length === 0) {
+				// A /resume writes nothing, so no file announces it: only the screen does. When the
+				// held session no longer accounts for a screen that has changed, look again.
+				lines = screenLines(await screen());
+				const key = lines.join("\n");
+				if (lines.length < 3 || key === this.lastRescan || (await score(this.current)) > 0) return this.current;
+				this.lastRescan = key;
+				let best = this.current;
+				let bestScore = 0;
+				for (const c of ours.slice(0, MAX_COLD_CANDIDATES)) {
+					if (c.file === this.current) continue;
+					const s = await score(c.file);
+					if (s > bestScore) [best, bestScore] = [c.file, s];
+				}
+				if (bestScore >= 2) this.current = best;
+				return this.current;
+			}
 			// Strictly better by a margin: two sessions that each happen to match a stray line
 			// would otherwise take turns, and every turn re-sends the whole chat.
 			const held = await score(this.current);
@@ -565,6 +595,10 @@ export class PaneChat extends EventEmitter {
 	private disposed = false;
 	target: PaneTarget | undefined;
 
+	/**
+	 * `window` is the address the client uses: a pane id (%N, what the app sends, so that a
+	 * reconnect or a voice call means this very pane) or a window id (@N, its active pane).
+	 */
 	constructor(
 		private readonly tmux: Tmux,
 		readonly window: string,
@@ -575,6 +609,8 @@ export class PaneChat extends EventEmitter {
 	get transcript(): ChatItem[] {
 		return this.view.items;
 	}
+
+	private startedAt = 0;
 
 	get running(): boolean {
 		// Without /proc only tmux can say, and only the pane's command is evidence enough to
@@ -596,6 +632,7 @@ export class PaneChat extends EventEmitter {
 		if (!this.target) throw new Error(`no such window: ${this.window}`);
 		if (!this.running) throw new Error("there is no pi running in that window");
 		this.started = true;
+		this.startedAt = Date.now();
 		this.lastState = JSON.stringify(this.state);
 		this.timer = setInterval(() => void this.tick(), TAIL_MS);
 		this.timer.unref?.();
@@ -676,14 +713,29 @@ export class PaneChat extends EventEmitter {
 		}
 		if (this.disposed) return;
 		if (file && file !== this.file) {
-			this.load(file);
+			const out = { items: [] as ChatItem[], speak: [] as Speak[] };
+			this.load(file, out);
 			// including the first file found after start(): a new session is only written once
 			// it has an answer, and that answer would otherwise never reach the screen
-			if (this.started) this.emit("reset");
+			if (this.started) {
+				this.emit("reset");
+				// …nor the call: a session born while we watched is news, not history
+				const final = out.speak.filter((x) => x.kind === "final").at(-1);
+				if (final && this.birth(file) >= this.startedAt - 5000) this.emit("speak", final);
+			}
 		}
 	}
 
-	private load(file: string): void {
+	/** when pi created this session (its header), epoch ms; 0 if unknown */
+	private birth(file: string): number {
+		try {
+			return Date.parse((JSON.parse(readHead(file, 4096).split("\n", 1)[0] ?? "") as { timestamp?: string }).timestamp ?? "") || 0;
+		} catch {
+			return 0;
+		}
+	}
+
+	private load(file: string, out?: { items: ChatItem[]; speak: Speak[] }): void {
 		this.file = file;
 		let text = "";
 		let end = 0;
@@ -708,7 +760,7 @@ export class PaneChat extends EventEmitter {
 			// pi only creates the file once the conversation has an answer in it
 			this.ino = 0;
 		}
-		this.view = SessionView.fromText(text);
+		this.view = SessionView.fromText(text, out);
 		this.offset = end;
 	}
 
@@ -785,7 +837,8 @@ export class PaneChat extends EventEmitter {
 			await sleep(150);
 			// Again, right before the one key that would make a shell *run* the text: pi may have
 			// exited in between. A paste that lands at a prompt just sits on the line.
-			this.pi = procAvailable() && this.pi ? findPi(this.pi.pid, this.paneTty) : this.pi;
+			if (procAvailable()) this.pi = this.pi ? findPi(this.pi.pid, this.paneTty) : undefined;
+			else this.paneCmd = (await this.tmux.tryRun(["display-message", "-p", "-t", pane, "#{pane_current_command}"]))?.trim() ?? "";
 			this.assertTypable();
 			await this.tmux.sendKeys(pane, ["Enter"]);
 		});
@@ -796,7 +849,7 @@ export class PaneChat extends EventEmitter {
 		if (!this.target) throw new Error("that window is gone");
 		// Typing into whatever replaced pi — a shell, most likely — would *run* the prompt.
 		if (!this.running) throw new Error("pi is not running in that window any more");
-		if (this.pi && !this.pi.foreground) throw new Error("pi is not in the foreground of that window (suspended, or running a shell)");
+		if (this.pi && !this.pi.foreground) throw new Error("pi does not have that terminal right now (suspended, in its editor, or running a shell)");
 	}
 
 	/** Esc is pi's interrupt — only while it works: idle, a second Esc opens its session tree. */

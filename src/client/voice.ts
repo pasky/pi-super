@@ -284,6 +284,8 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 				return;
 			}
 			mic = stream;
+			// a muted call stays muted through a redial: the new track must not carry a word first
+			if (keepMuted) for (const t of stream.getAudioTracks()) t.enabled = false;
 			pc = new RTCPeerConnection();
 			pc.oniceconnectionstatechange = () => {
 				if (!pc || stale()) return;
@@ -383,13 +385,16 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 	 * would hang up the call that replaced it, so connect() redials itself once it lands.
 	 */
 	function redial(): void {
+		// Whatever the transport is doing, the conversation changed: updates held for the old
+		// brain must not be told by the new voice, and the same words said to the new brain
+		// are not a duplicate of what the old one heard.
+		queuedUpdates.length = 0;
+		sent.length = 0;
 		if (state !== "live") return;
 		keepMuted = isMuted();
 		if (reconnectTimer) clearTimeout(reconnectTimer);
 		reconnectTimer = undefined;
 		reconnectAttempts = 0;
-		// held for the old brain's voice; the new one has not asked for anything
-		queuedUpdates.length = 0;
 		teardown();
 		void connect();
 	}
@@ -526,7 +531,8 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 			listening = true;
 		};
 		recognition = recog;
-		recog.start();
+		if (keepMuted) muted = true;
+		else recog.start();
 		void keepAwake();
 		nativeCall.active();
 		setState("live");

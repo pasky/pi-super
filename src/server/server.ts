@@ -277,8 +277,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	 * would land in the user's own session as a prompt they never typed.
 	 */
 	async function directInstructions(window: string): Promise<string | undefined> {
-		if (!/^@\d+$/.test(window)) return undefined;
-		let chat = [...directClients.values()].find((c) => c.window === window);
+		if (!/^[@%]\d+$/.test(window)) return undefined;
+		let chat = [...directClients.values()].find((c) => c.window === window && c.running);
 		let temp: PaneChat | undefined;
 		if (!chat) {
 			temp = new PaneChat(tmux, window);
@@ -291,7 +291,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			chat = temp;
 		}
 		try {
-			return chat.target ? directVoiceInstructions(cfg.metaDir, chat.target.label, chat.recent()) : undefined;
+			return chat.target && chat.running ? directVoiceInstructions(cfg.metaDir, chat.target.label, chat.recent()) : undefined;
 		} finally {
 			temp?.dispose();
 		}
@@ -1067,8 +1067,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			const gen = ++targetGen;
 			directClients.get(ws)?.dispose();
 			directClients.delete(ws);
-			// only a tmux window id: anything else is somebody probing our tmux targets
-			if (!window || simple || !/^@\d+$/.test(window)) {
+			// only a tmux pane or window id: anything else is somebody probing our tmux targets
+			if (!window || simple || !/^[@%]\d+$/.test(window)) {
 				switching.delete(ws);
 				if (window) send({ t: "targetFailed", window, error: simple ? "not in simple mode" : "bad window id" });
 				sendInit();

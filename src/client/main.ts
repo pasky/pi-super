@@ -794,12 +794,14 @@ function windowRow(w: WindowInfo, root: string): HTMLElement {
 	// state; a plain pi without the state extension is at least called "pi".
 	if (w.agentState || w.paneCmd === "pi") {
 		const talk = document.createElement("button");
-		talk.className = `talk${state.chatTarget === w.id ? " armed" : ""}`;
+		talk.className = `talk${state.chatTarget === w.paneId ? " armed" : ""}`;
 		talk.textContent = "💬";
 		talk.title = "talk to this pi directly (chat and calls go to it, not to super)";
+		// the pane, not the window: a reconnect, a queued prompt and a call must all mean this
+		// very pi even if another split of its window becomes the active one meanwhile
 		talk.onclick = () => {
 			closeDrawer();
-			talkTo(w.id);
+			talkTo(w.paneId);
 		};
 		row.append(talk);
 	}
@@ -1003,7 +1005,7 @@ function syncDraft(): void {
 
 /** Windows die; their drafts must not pile up in localStorage forever. */
 function pruneDrafts(): void {
-	const live = new Set(state.windows.flatMap((w) => [`draft:${w.id}`, `draft:meta:${w.id}`]));
+	const live = new Set(state.windows.flatMap((w) => [`draft:${w.id}`, `draft:meta:${w.paneId}`]));
 	live.add("draft:meta");
 	for (const k of Object.keys(localStorage)) {
 		if (k.startsWith("draft:") && !live.has(k)) localStorage.removeItem(k);
@@ -1104,8 +1106,12 @@ function refreshCallButton(): void {
 
 const meta = createMeta(el.meta, { target: state.chatTarget });
 
-/** Direct mode: the chat (and the next call) is with that window's pi. */
+/** Direct mode: the chat (and the next call) is with the pi in that pane. */
 function talkTo(window: string | undefined): void {
+	if (window && !meta.directSupported) {
+		status("the server is older than this app — restart it to talk to a pi directly", 6000, true);
+		return;
+	}
 	setChatTarget(window);
 	meta.setTarget(window);
 	setView("meta");
@@ -1131,7 +1137,7 @@ meta.onTarget = (target) => {
 	refreshCallBar();
 };
 meta.onTargetFailed = (window, error) => {
-	const w = state.windows.find((x) => x.id === window);
+	const w = state.windows.find((x) => x.paneId === window || x.id === window);
 	status(`can't talk to ${w ? `${w.index}:${w.name}` : window} directly: ${error}`, 6000, true);
 };
 meta.onState = (s) => {

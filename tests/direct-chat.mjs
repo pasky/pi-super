@@ -56,8 +56,9 @@ const fakePi = join(STATE_DIR, "fake-pi.mjs");
 writeFileSync(
 	fakePi,
 	`import { appendFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 process.title = "pi";
-const file = process.env.PI_CODING_AGENT_SESSION_DIR + "/2026-01-01T00-00-00-000Z_fake.jsonl";
+let file = process.env.PI_CODING_AGENT_SESSION_DIR + "/2026-01-01T00-00-00-000Z_fake.jsonl";
 let last = "u0";
 const entry = (id, message) => { appendFileSync(file, JSON.stringify({ type: "message", id, parentId: last, message }) + "\\n"); last = id; };
 writeFileSync(file, JSON.stringify({ type: "session", version: 3, id: "fake", cwd: process.cwd() }) + "\\n" + JSON.stringify({ type: "message", id: "u0", parentId: null, message: { role: "user", content: "what were we doing" } }) + "\\n");
@@ -75,7 +76,23 @@ process.stdin.on("data", (chunk) => {
 		const ch = buf[0]; buf = buf.slice(1);
 		if (paste) { text += ch; continue; }
 		if (ch === "\\x03") process.exit(0);
+		// Ctrl-G: the external editor, which shares pi's terminal (and process group)
+		if (ch === "\\x07") { spawn("sleep", ["4"], { stdio: "inherit" }); continue; }
 		if (ch === "\\x1b") { entry("x" + ++n, { role: "assistant", content: [], stopReason: "aborted" }); continue; }
+		if (ch === "\\r" && text === "/new") {
+			// a new session: pi writes its file only once it has an answer, all at once
+			text = "";
+			file = process.env.PI_CODING_AGENT_SESSION_DIR + "/2026-01-02T00-00-00-000Z_new.jsonl";
+			const answer = "A completely fresh session answering about the frobnicator configuration";
+			writeFileSync(file, [
+				JSON.stringify({ type: "session", version: 3, id: "new", timestamp: new Date().toISOString(), cwd: process.cwd() }),
+				JSON.stringify({ type: "message", id: "n1", parentId: null, message: { role: "user", content: "tell me about the frobnicator configuration" } }),
+				JSON.stringify({ type: "message", id: "n2", parentId: "n1", message: { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" } }),
+			].join("\\n") + "\\n");
+			last = "n2";
+			process.stdout.write("\\x1b[2J\\x1b[H> tell me about the frobnicator configuration\\r\\n" + answer + "\\r\\nsecond line of the fresh frobnicator answer\\r\\nthird line of the fresh frobnicator answer\\r\\n");
+			continue;
+		}
 		if (ch === "\\r" && text) {
 			const said = text; text = "";
 			process.stdout.write("> " + said + "\\r\\n");
@@ -188,6 +205,23 @@ async function main() {
 	check(dropped.item.text.includes("meant for super"), "a prompt addressed to super is never typed into the pi");
 	await wait(500);
 	check(!tmux("capture-pane", "-p", "-t", piWin).includes("for super only"), "…and the pane did not get it");
+
+	// the external editor holds the terminal: a paste would land in it, not in pi
+	tmux("send-keys", "-t", piWin, "C-g");
+	await wait(300);
+	from = c.msgs.length;
+	c.send({ t: "prompt", text: "into the editor", source: "chat", target: piWin });
+	const editorNote = await c.next(isItem("system", "not sent"), from);
+	check(/does not have that terminal/.test(editorNote.item.text), `nothing is typed while pi's editor has the terminal (${editorNote.item.text})`);
+	await wait(4000);
+
+	// /new: the new session's file appears, answer and all, while we watch
+	from = c.msgs.length;
+	c.send({ t: "prompt", text: "/new", source: "chat", target: piWin });
+	const reset = await c.next((m) => m.t === "init" && m.transcript.some((i) => (i.text ?? "").includes("frobnicator")), from, 12_000);
+	check(reset.transcript.length === 2, "a /new is followed to the new session file");
+	const fresh = await c.next((m) => m.t === "speak" && m.kind === "final" && m.message.includes("fresh session"), from);
+	check(!!fresh, "…and its first answer reaches the call too");
 
 	from = c.msgs.length;
 	c.send({ t: "prompt", text: "spoken words", source: "voice", target: piWin });

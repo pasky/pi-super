@@ -1103,6 +1103,11 @@ test("SessionLocator: the screen picks among a cwd's sessions, and the pick stic
 	const fresh = write("5.jsonl", "/p", "brand new conversation about something", Date.now() + 10_000);
 	screen = "brand new conversation about something";
 	assert.equal(await locator.locate(dir, "/p", now - 3_600_000, async () => screen), fresh);
+	// /resume of an old session writes nothing; only the screen says so
+	const lines = ["the resumed session's first long line here", "and its second long line right below it", "plus a third long line to be sure of it"];
+	const old = write("0.jsonl", "/p", lines.join("\n"), now - 86_400_000);
+	screen = lines.join("\n");
+	assert.equal(await locator.locate(dir, "/p", now - 3_600_000, async () => screen), old);
 	assert.equal(await new SessionLocator().locate(dir, "/nowhere", 0, async () => ""), undefined);
 	// A resumed old session, idle since this pi started, while some other pi wrote a fresher
 	// file in the same cwd: the one fresh file is not the answer just for being the only one.

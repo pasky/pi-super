@@ -49,6 +49,8 @@ export interface MetaApi {
 	setTarget(window: string | undefined): void;
 	/** who the server says this chat is with right now (undefined: super) */
 	readonly target: ChatTarget | undefined;
+	/** the server knows direct mode (an old process serving a new bundle does not) */
+	readonly directSupported: boolean;
 	onTarget?: (target: ChatTarget | undefined) => void;
 	/** the server would not (or no longer will) let this chat talk to that window */
 	onTargetFailed?: (window: string, error: string) => void;
@@ -93,6 +95,7 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 	 */
 	let serverTarget: string | null | undefined;
 	const current = (): boolean => serverTarget === (wanted ?? null);
+	let directSupported = true;
 
 	// Voice/chat input must survive a reconnect rather than vanish into a closed socket.
 	const outbox: string[] = [];
@@ -143,13 +146,16 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 			if (stick) container.scrollTop = container.scrollHeight;
 		},
 		setTarget(window) {
-			if (window === wanted) return;
+			if (window === wanted || (window && !directSupported)) return;
 			wanted = window;
 			// not queued: a reconnect carries `wanted` in its URL anyway
 			if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: "target", window: window ?? null }));
 		},
 		get target() {
 			return target;
+		},
+		get directSupported() {
+			return directSupported;
 		},
 	};
 
@@ -217,8 +223,10 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 			const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
 			switch (msg.t) {
 				case "init": {
-					// a server too old to know direct mode answers every target with super
-					if (!("target" in msg)) wanted = undefined;
+					// A server too old to know direct mode answers every target with super, and would
+					// hand a prompt meant for a pi to super: no direct mode until it is restarted.
+					directSupported = "target" in msg;
+					if (!directSupported) wanted = undefined;
 					const t = (msg.target as ChatTarget | null | undefined) ?? undefined;
 					serverTarget = t?.window ?? null;
 					// the chat being left, arriving late: the one asked for is on its way
