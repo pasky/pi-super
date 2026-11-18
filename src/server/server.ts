@@ -291,6 +291,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			chat = temp;
 		}
 		try {
+			// the poll may be seconds old, and a pi that has since exited must not get a voice
+			if (!temp) await chat.refresh();
 			return chat.target && chat.running ? directVoiceInstructions(cfg.metaDir, chat.target.label, chat.recent()) : undefined;
 		} finally {
 			temp?.dispose();

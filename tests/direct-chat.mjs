@@ -60,7 +60,7 @@ import { spawn } from "node:child_process";
 process.title = "pi";
 let file = process.env.PI_CODING_AGENT_SESSION_DIR + "/2026-01-01T00-00-00-000Z_fake.jsonl";
 let last = "u0";
-const entry = (id, message) => { appendFileSync(file, JSON.stringify({ type: "message", id, parentId: last, message }) + "\\n"); last = id; };
+const entry = (id, message) => { appendFileSync(file, JSON.stringify({ type: "message", id, parentId: last, timestamp: new Date().toISOString(), message }) + "\\n"); last = id; };
 writeFileSync(file, JSON.stringify({ type: "session", version: 3, id: "fake", cwd: process.cwd() }) + "\\n" + JSON.stringify({ type: "message", id: "u0", parentId: null, message: { role: "user", content: "what were we doing" } }) + "\\n");
 entry("a0", { role: "assistant", content: [{ type: "text", text: "Refactoring the parser." }], stopReason: "stop" });
 process.stdout.write("\\x1b[?2004hfake pi ready\\r\\n");
@@ -78,6 +78,8 @@ process.stdin.on("data", (chunk) => {
 		if (ch === "\\x03") process.exit(0);
 		// Ctrl-G: the external editor, which shares pi's terminal (and process group)
 		if (ch === "\\x07") { spawn("sleep", ["4"], { stdio: "inherit" }); continue; }
+		// Ctrl-F: a search tool (pi's rg/fd) — same group, but not reading the terminal
+		if (ch === "\\x06") { spawn("sleep", ["4"], { stdio: ["ignore", "pipe", "pipe"] }); continue; }
 		if (ch === "\\x1b") { entry("x" + ++n, { role: "assistant", content: [], stopReason: "aborted" }); continue; }
 		if (ch === "\\r" && text === "/new") {
 			// a new session: pi writes its file only once it has an answer, all at once
@@ -87,7 +89,7 @@ process.stdin.on("data", (chunk) => {
 			writeFileSync(file, [
 				JSON.stringify({ type: "session", version: 3, id: "new", timestamp: new Date().toISOString(), cwd: process.cwd() }),
 				JSON.stringify({ type: "message", id: "n1", parentId: null, message: { role: "user", content: "tell me about the frobnicator configuration" } }),
-				JSON.stringify({ type: "message", id: "n2", parentId: "n1", message: { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" } }),
+				JSON.stringify({ type: "message", id: "n2", parentId: "n1", timestamp: new Date().toISOString(), message: { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" } }),
 			].join("\\n") + "\\n");
 			last = "n2";
 			process.stdout.write("\\x1b[2J\\x1b[H> tell me about the frobnicator configuration\\r\\n" + answer + "\\r\\nsecond line of the fresh frobnicator answer\\r\\nthird line of the fresh frobnicator answer\\r\\n");
@@ -205,6 +207,14 @@ async function main() {
 	check(dropped.item.text.includes("meant for super"), "a prompt addressed to super is never typed into the pi");
 	await wait(500);
 	check(!tmux("capture-pane", "-p", "-t", piWin).includes("for super only"), "…and the pane did not get it");
+
+	// pi's own search tools share its process group but not its input: steering still works
+	tmux("send-keys", "-t", piWin, "C-f");
+	await wait(300);
+	from = c.msgs.length;
+	c.send({ t: "prompt", text: "while it searches", source: "chat", target: piWin });
+	await c.next(isItem("assistant", "echo: while it searches"), from);
+	check(true, "a tool child in pi's group that does not read the terminal does not block typing");
 
 	// the external editor holds the terminal: a paste would land in it, not in pi
 	tmux("send-keys", "-t", piWin, "C-g");

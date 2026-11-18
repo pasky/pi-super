@@ -419,6 +419,8 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 		const gen = generation;
 		const wait = Math.min(1000 * 2 ** reconnectAttempts, 8000);
 		reconnectAttempts++;
+		// the user's mute belongs to the call, not to the transport that just dropped
+		if (isMuted()) keepMuted = true;
 		teardown();
 		setState("connecting", `reconnecting (${reconnectAttempts}/${MAX_RECONNECT})`);
 		reconnectTimer = setTimeout(() => {

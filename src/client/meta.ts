@@ -205,6 +205,14 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 		if (stick) container.scrollTop = container.scrollHeight;
 	}
 
+	function flushOutbox(): void {
+		while (outbox.length > 0 && ws?.readyState === WebSocket.OPEN) {
+			const data = outbox.shift() as string;
+			if (!directSupported && typeof (JSON.parse(data) as { target?: unknown }).target === "string") continue;
+			ws.send(data);
+		}
+	}
+
 	function connect(): void {
 		const proto = location.protocol === "https:" ? "wss:" : "ws:";
 		const dialled = wanted;
@@ -215,7 +223,8 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 			// switched while connecting: the URL asked for the old one. Before the outbox, which
 			// the server then delivers to the right conversation (prompts are addressed anyway).
 			if (wanted !== dialled) ws?.send(JSON.stringify({ t: "target", window: wanted ?? null }));
-			while (outbox.length > 0 && ws?.readyState === WebSocket.OPEN) ws.send(outbox.shift() as string);
+			// the outbox waits for init: only that says whether this server knows direct mode,
+			// and one that does not would hand a prompt meant for a pi to super
 			if (document.hidden) ws?.send(JSON.stringify({ t: "inactive" }));
 			else markActive(true);
 		};
@@ -227,6 +236,7 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 					// hand a prompt meant for a pi to super: no direct mode until it is restarted.
 					directSupported = "target" in msg;
 					if (!directSupported) wanted = undefined;
+					flushOutbox();
 					const t = (msg.target as ChatTarget | null | undefined) ?? undefined;
 					serverTarget = t?.window ?? null;
 					// the chat being left, arriving late: the one asked for is on its way

@@ -79,8 +79,8 @@ const state = {
 	clientShowPending: undefined as { window: string; view: "reader"; expiresAt: number } | undefined,
 	/** a sticky "disconnected" notice is showing; the next open says "reconnected" */
 	wasDown: false,
-	/** direct mode: the chat is with the pi in this window, not with super */
-	chatTarget: localStorage.getItem("chatTarget") ?? undefined,
+	/** direct mode: the chat is with the pi in this pane (%N), not with super */
+	chatTarget: localStorage.getItem("chatTarget")?.startsWith("%") ? (localStorage.getItem("chatTarget") as string) : undefined,
 };
 
 const nearBottom = (e: HTMLElement): boolean => e.scrollTop + e.clientHeight >= e.scrollHeight - 40;
@@ -1005,9 +1005,12 @@ function syncDraft(): void {
 
 /** Windows die; their drafts must not pile up in localStorage forever. */
 function pruneDrafts(): void {
-	const live = new Set(state.windows.flatMap((w) => [`draft:${w.id}`, `draft:meta:${w.paneId}`]));
+	const live = new Set(state.windows.map((w) => `draft:${w.id}`));
 	live.add("draft:meta");
 	for (const k of Object.keys(localStorage)) {
+		// A direct chat's draft is keyed by pane, and the window list only names each window's
+		// active pane: an inactive split's draft would look dead. They are few; keep them.
+		if (k.startsWith("draft:meta:")) continue;
 		if (k.startsWith("draft:") && !live.has(k)) localStorage.removeItem(k);
 	}
 }
@@ -1124,8 +1127,9 @@ function setChatTarget(window: string | undefined): void {
 	else localStorage.removeItem("chatTarget");
 	voice.target = window;
 	// The speech session was briefed for the other brain: the voice of super would go on
-	// talking as super to a pi (or the other way round). Same call, new briefing.
-	if (voice.state === "live" || voice.state === "connecting") voice.redial();
+	// talking as super to a pi (or the other way round). Same call, new briefing — and with
+	// no call up, at least no held updates or dedupe memory from the other conversation.
+	voice.redial();
 	syncDraft();
 	renderWindowList();
 }

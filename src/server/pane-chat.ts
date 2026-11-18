@@ -31,6 +31,7 @@ export interface SessionEntry {
 	type?: string;
 	id?: string;
 	parentId?: string | null;
+	timestamp?: string;
 	summary?: string;
 	message?: {
 		role?: string;
@@ -53,6 +54,8 @@ type NewItem = ChatItem extends infer T ? (T extends ChatItem ? Omit<T, "id"> : 
 export interface Speak {
 	message: string;
 	kind: "status" | "final";
+	/** when pi wrote it (epoch ms), if the entry says */
+	at?: number;
 }
 
 function textOf(content: Content | undefined): string {
@@ -151,6 +154,7 @@ export class SessionView {
 		}
 		if (entry.type !== "message" || !entry.message) return;
 		const m = entry.message;
+		const at = entry.timestamp ? Date.parse(entry.timestamp) || undefined : undefined;
 		switch (m.role) {
 			case "user": {
 				const text = textOf(m.content);
@@ -172,17 +176,15 @@ export class SessionView {
 				if (!out) return;
 				// Narration between tool calls is context for the voice, not something to read
 				// out; the turn's last word is the answer.
+				const say = (kind: Speak["kind"], message: string) => out.speak.push(at ? { kind, message, at } : { kind, message });
 				if (m.stopReason === "toolUse") {
-					if (text) out.speak.push({ kind: "status", message: clip(text, MAX_SPOKEN) });
+					if (text) say("status", clip(text, MAX_SPOKEN));
 				} else if (m.stopReason === "error") {
-					out.speak.push({ kind: "final", message: `The agent's model call failed: ${providerErrorText(String(m.errorMessage ?? "unknown"))}` });
+					say("final", `The agent's model call failed: ${providerErrorText(String(m.errorMessage ?? "unknown"))}`);
 				} else if (m.stopReason === "aborted") {
-					out.speak.push({ kind: "final", message: "The agent was interrupted." });
+					say("final", "The agent was interrupted.");
 				} else if (text) {
-					out.speak.push({
-						kind: "final",
-						message: text.length > MAX_SPOKEN ? `${text.slice(0, MAX_SPOKEN)}… (the rest is in the chat)` : text,
-					});
+					say("final", text.length > MAX_SPOKEN ? `${text.slice(0, MAX_SPOKEN)}… (the rest is in the chat)` : text);
 				}
 				return;
 			}
@@ -283,13 +285,16 @@ export function findPi(panePid: number, paneTty?: string): PiProcess | undefined
 					const eq = kv.indexOf("=");
 					if (eq > 0) env[kv.slice(0, eq)] = kv.slice(eq + 1);
 				}
-				// pi's tools run detached, in groups of their own; a child in pi's own group shares
-				// its terminal — the external editor (Ctrl-G) is exactly that, and it is the
-				// editor, not pi, that would read a paste then
+				// A child in pi's own group *reading the terminal* has it instead of pi: the
+				// external editor (Ctrl-G), which would get the paste. Only reading counts — pi's
+				// grep/find run rg/fd in its group too, with stdin ignored, and steering pi during a
+				// long search is exactly what should keep working.
 				const sharing = children(pid).some((c) => {
 					try {
 						const cs = readFileSync(`/proc/${c}/stat`, "utf8");
-						return cs.slice(cs.lastIndexOf(")") + 2).split(" ")[2] === f[2];
+						if (cs.slice(cs.lastIndexOf(")") + 2).split(" ")[2] !== f[2]) return false;
+						const input = readlinkSync(`/proc/${c}/fd/0`);
+						return paneTty ? input === paneTty : input.startsWith("/dev/pts/") || input.startsWith("/dev/tty");
 					} catch {
 						return false;
 					}
@@ -396,6 +401,9 @@ const TAIL_BYTES = 96 * 1024;
 const MAX_COLD_CANDIDATES = 200;
 /** fresh files weighed per probe (a pi's subagents can write many at once) */
 const MAX_CHALLENGERS = 20;
+/** an idle session switch (/resume) is looked for this rarely, among this many files */
+const RESCAN_MS = 30_000;
+const MAX_RESCAN_CANDIDATES = 50;
 
 /**
  * Which session file a pi that does not publish one (see PaneChat.probe) is writing.
@@ -413,8 +421,9 @@ export class SessionLocator {
 	private current: string | undefined;
 	/** newest mtime already weighed against `current` */
 	private seen = 0;
-	/** the screen a full rescan last looked at, so an unmatched screen costs one rescan, not one per probe */
+	/** the screen a rescan last looked at, and when: one rescan per changed screen, at most per RESCAN_MS */
 	private lastRescan = "";
+	private lastRescanAt = 0;
 
 	private cwdOf(file: string): string | null {
 		let cwd = this.headers.get(file);
@@ -466,18 +475,25 @@ export class SessionLocator {
 			if (challengers.length === 0) {
 				// A /resume writes nothing, so no file announces it: only the screen does. When the
 				// held session no longer accounts for a screen that has changed, look again.
+				// Bounded: it reads other files, and a screen that keeps changing (a progress
+				// counter) must not turn every probe into a stall of the whole server.
+				if (Date.now() - this.lastRescanAt < RESCAN_MS) return this.current;
 				lines = screenLines(await screen());
 				const key = lines.join("\n");
-				if (lines.length < 3 || key === this.lastRescan || (await score(this.current)) > 0) return this.current;
+				if (lines.length < 3 || key === this.lastRescan) return this.current;
+				const held = await score(this.current);
+				// most of the screen is the held session: nothing to look for
+				if (held * 2 >= lines.length) return this.current;
 				this.lastRescan = key;
+				this.lastRescanAt = Date.now();
 				let best = this.current;
-				let bestScore = 0;
-				for (const c of ours.slice(0, MAX_COLD_CANDIDATES)) {
+				let bestScore = held;
+				for (const c of ours.slice(0, MAX_RESCAN_CANDIDATES)) {
 					if (c.file === this.current) continue;
 					const s = await score(c.file);
-					if (s > bestScore) [best, bestScore] = [c.file, s];
+					if (s > bestScore && s >= held + 2) [best, bestScore] = [c.file, s];
 				}
-				if (bestScore >= 2) this.current = best;
+				this.current = best;
 				return this.current;
 			}
 			// Strictly better by a margin: two sessions that each happen to match a stray line
@@ -664,6 +680,11 @@ export class PaneChat extends EventEmitter {
 		}
 	}
 
+	/** Look at the pane now rather than at the last poll (before briefing a call, say). */
+	refresh(): Promise<void> {
+		return this.probe();
+	}
+
 	/** Where the pane is, what runs in it and which session file that is. */
 	private async probe(): Promise<void> {
 		this.lastProbe = Date.now();
@@ -708,7 +729,8 @@ export class PaneChat extends EventEmitter {
 		if (!file && this.pi) {
 			const pi = this.pi;
 			file = await this.locator.locate(sessionDirFor(pi.cwd, pi.env), pi.cwd, pi.startedAt, () =>
-				this.tmux.capture(pane, { lines: 200 }).catch(() => ""),
+				// the visible screen only: scrollback keeps whatever was there before a /resume
+				this.tmux.capture(pane).catch(() => ""),
 			);
 		}
 		if (this.disposed) return;
@@ -719,19 +741,11 @@ export class PaneChat extends EventEmitter {
 			// it has an answer, and that answer would otherwise never reach the screen
 			if (this.started) {
 				this.emit("reset");
-				// …nor the call: a session born while we watched is news, not history
+				// …nor the call — if it was said while we watched: a /resume of an old session
+				// loads answers that were heard long ago
 				const final = out.speak.filter((x) => x.kind === "final").at(-1);
-				if (final && this.birth(file) >= this.startedAt - 5000) this.emit("speak", final);
+				if (final && (final.at ?? 0) >= this.startedAt - 5000) this.emit("speak", { kind: final.kind, message: final.message });
 			}
-		}
-	}
-
-	/** when pi created this session (its header), epoch ms; 0 if unknown */
-	private birth(file: string): number {
-		try {
-			return Date.parse((JSON.parse(readHead(file, 4096).split("\n", 1)[0] ?? "") as { timestamp?: string }).timestamp ?? "") || 0;
-		} catch {
-			return 0;
 		}
 	}
 
@@ -811,7 +825,7 @@ export class PaneChat extends EventEmitter {
 			}
 		}
 		for (const item of out.items) this.emit("item", item);
-		for (const s of out.speak) this.emit("speak", s);
+		for (const s of out.speak) this.emit("speak", { kind: s.kind, message: s.message });
 	}
 
 	/** Put a note in this chat only. */
