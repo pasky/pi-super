@@ -42,6 +42,7 @@
     "test:voice": "npm run build && node tests/voice-e2e.mjs",
     "test:simple": "npm run build && node tests/simple-mode.mjs",
     "test:call": "npm run build && node tests/simple-call.mjs",
+    "test:direct": "npm run build && node tests/direct-chat.mjs",
     "test": "npm run build:server && node --test tests/*.test.mjs",
     "dev": "npm run build && node dist/server/index.js",
     "start": "node dist/server/index.js",

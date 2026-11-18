@@ -36,6 +36,13 @@ export interface VoiceApi {
 	config: VoiceConfig | undefined;
 	/** the voice the next dial asks for; undefined = the server's default */
 	preferredVoice: string | undefined;
+	/** direct mode: the next dial is the voice of the pi in this window, not of super */
+	target: string | undefined;
+	/**
+	 * A new speech session inside the same call (the native call, the wake lock and the mute
+	 * survive): for when the voice's instructions no longer fit — the chat switched brains.
+	 */
+	redial(): void;
 	/** the server's voice config (cached) */
 	loadConfig(): Promise<VoiceConfig>;
 	readonly state: VoiceState;
@@ -194,6 +201,8 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 	const api: VoiceApi = {
 		config: undefined,
 		preferredVoice: undefined,
+		target: undefined,
+		redial,
 		loadConfig,
 		get state() {
 			return state;
@@ -321,7 +330,10 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 			await pc.setLocalDescription(offer);
 			await iceComplete(pc);
 
-			const res = await fetch(api.preferredVoice ? `/api/voice/offer?voice=${encodeURIComponent(api.preferredVoice)}` : "/api/voice/offer", {
+			const query = new URLSearchParams();
+			if (api.preferredVoice) query.set("voice", api.preferredVoice);
+			if (api.target) query.set("target", api.target);
+			const res = await fetch(`/api/voice/offer${query.size ? `?${query}` : ""}`, {
 				method: "POST",
 				headers: { "content-type": "application/sdp" },
 				body: pc.localDescription?.sdp ?? offer.sdp ?? "",
@@ -353,6 +365,17 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 			setState("error", String((err as Error).message));
 			stop();
 		}
+	}
+
+	function redial(): void {
+		if (state !== "live" && state !== "connecting") return;
+		if (reconnectTimer) clearTimeout(reconnectTimer);
+		reconnectTimer = undefined;
+		reconnectAttempts = 0;
+		// held for the old brain's voice; the new one has not asked for anything
+		queuedUpdates.length = 0;
+		teardown();
+		void connect();
 	}
 
 	function clearGrace(): void {
@@ -425,6 +448,8 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 		// with the screen off, so holding the screen on would only be a flat battery. In a
 		// browser the wake lock *is* the mechanism — a backgrounded tab gets suspended.
 		if (!nativeCall.available) {
+			// a redial comes through here again; the lock it already holds must not leak
+			void wakeLock?.release().catch(() => {});
 			try {
 				wakeLock = await (
 					navigator as unknown as { wakeLock?: { request(t: string): Promise<{ release(): Promise<void> }> } }

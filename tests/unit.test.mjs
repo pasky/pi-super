@@ -10,7 +10,9 @@ import { Tmux, appOwnsPageKeys } from "../dist/server/tmux.js";
 import { storeUpload } from "../dist/server/uploads.js";
 import { foldWorktree, prettyPath, projectOf } from "../dist/server/projects.js";
 import { subagentExtensions } from "../dist/server/meta.js";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { SessionLocator, SessionView, screenLines, screenScore, sessionDirFor } from "../dist/server/pane-chat.js";
+import { directVoiceInstructions } from "../dist/server/server.js";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -1009,4 +1011,109 @@ test("projectOf falls back to the path outside git and for a vanished dir", asyn
 	} finally {
 		rmSync(dir, { recursive: true });
 	}
+});
+
+// --- direct mode: a pi's session file as a chat ------------------------------
+
+const msg = (id, parentId, message) => JSON.stringify({ type: "message", id, parentId, message });
+const header = (cwd) => JSON.stringify({ type: "session", version: 3, id: "s", cwd });
+
+test("SessionView shows the active branch only, with tool results folded into their calls", () => {
+	const text = [
+		header("/p"),
+		msg("a", null, { role: "user", content: "first question" }),
+		msg("b", "a", { role: "assistant", content: [{ type: "text", text: "abandoned answer" }], stopReason: "stop" }),
+		// the user went back in /tree and asked again from the root
+		msg("c", null, { role: "user", content: [{ type: "text", text: "second question" }, { type: "image" }] }),
+		msg("d", "c", { role: "assistant", content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: "looking" }, { type: "toolCall", id: "t1", name: "bash", arguments: { command: "ls" } }], stopReason: "toolUse" }),
+		msg("e", "d", { role: "toolResult", toolCallId: "t1", content: [{ type: "text", text: "a.txt" }], isError: false }),
+	].join("\n");
+	const view = SessionView.fromText(text);
+	assert.deepEqual(
+		view.items.map((i) => [i.kind, i.text ?? i.name, i.result]),
+		[
+			["user", "second question\n🖼", undefined],
+			["assistant", "looking", undefined],
+			["tool", "bash", "a.txt"],
+		],
+	);
+	assert.equal(view.busy, true, "a tool result means pi owes the next step");
+	assert.equal(view.leaf, "e");
+});
+
+test("SessionView live entries: the turn's answer is final, narration between tools a status", () => {
+	const view = SessionView.fromText([header("/p"), msg("a", null, { role: "user", content: "go" })].join("\n"));
+	const out = { items: [], speak: [] };
+	assert.ok(view.append(JSON.parse(msg("b", "a", { role: "assistant", content: [{ type: "text", text: "checking the build" }, { type: "toolCall", id: "t", name: "bash", arguments: {} }], stopReason: "toolUse" })), out));
+	assert.ok(view.append(JSON.parse(msg("c", "b", { role: "toolResult", toolCallId: "t", content: "ok" })), out));
+	assert.ok(view.append(JSON.parse(msg("d", "c", { role: "assistant", content: [{ type: "text", text: "All green." }], stopReason: "stop" })), out));
+	assert.deepEqual(out.speak, [
+		{ kind: "status", message: "checking the build" },
+		{ kind: "final", message: "All green." },
+	]);
+	// the tool item is reported twice: when called and when its result came back
+	assert.deepEqual(out.items.map((i) => i.kind), ["assistant", "tool", "tool", "assistant"]);
+	assert.equal(view.busy, false);
+	assert.equal(view.append(JSON.parse(msg("x", "b", { role: "user", content: "elsewhere" })), out), false, "not at the leaf: rebuild");
+	const err = { items: [], speak: [] };
+	view.append(JSON.parse(msg("e", "d", { role: "assistant", content: [], stopReason: "error", errorMessage: '400 {"error":{"message":"overloaded"}}' })), err);
+	assert.deepEqual(err.speak, [{ kind: "final", message: "The agent's model call failed: overloaded" }]);
+});
+
+test("sessionDirFor follows pi's precedence: env, project setting, global setting, per-cwd default", () => {
+	const home = tempDir("pi-super-home-");
+	const cwd = join(home, "proj");
+	mkdirSync(join(cwd, ".pi"), { recursive: true });
+	assert.equal(sessionDirFor(cwd, {}, home), join(home, ".pi", "agent", "sessions", `--${cwd.slice(1).replaceAll("/", "-")}--`));
+	mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+	writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ sessionDir: "~/global-sessions" }));
+	assert.equal(sessionDirFor(cwd, {}, home), join(home, "global-sessions"));
+	writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ sessionDir: "local" }));
+	assert.equal(sessionDirFor(cwd, {}, home), join(cwd, "local"), "relative to the cwd");
+	assert.equal(sessionDirFor(cwd, { PI_CODING_AGENT_SESSION_DIR: "/x/y" }, home), "/x/y");
+});
+
+test("screenScore counts screen lines that a session accounts for, even from the tail of a long reply", () => {
+	const long = `${"Intro paragraph that has long scrolled off the top. ".repeat(20)}\nThe **fix** is in \`term.ts\`: we now clamp the cursor row.`;
+	const tail = msg("a", null, { role: "assistant", content: [{ type: "text", text: long }] });
+	const screen = "  The fix is in term.ts: we now clamp the cursor row.\n────────────\n  ~/projects/x • status line";
+	assert.equal(screenScore(tail, screenLines(screen)), 1);
+	assert.equal(screenScore(msg("b", null, { role: "user", content: "unrelated" }), screenLines(screen)), 0);
+});
+
+test("SessionLocator: the screen picks among a cwd's sessions, and the pick sticks", async () => {
+	const dir = tempDir("pi-super-sessions-");
+	const write = (name, cwd, text, mtime) => {
+		const file = join(dir, name);
+		writeFileSync(file, `${header(cwd)}\n${msg("a", null, { role: "assistant", content: [{ type: "text", text }] })}\n`);
+		utimesSync(file, mtime / 1000, mtime / 1000);
+		return file;
+	};
+	const now = Date.now();
+	const mine = write("1.jsonl", "/p", "the answer that is on this very screen", now - 60_000);
+	write("2.jsonl", "/p", "a subagent wrote this somewhere else", now - 1000);
+	write("3.jsonl", "/other", "the answer that is on this very screen", now);
+	let screen = "the answer that is on this very screen";
+	const locator = new SessionLocator();
+	assert.equal(await locator.locate(dir, "/p", now - 3_600_000, async () => screen), mine);
+	// a fresher file that matches nothing does not take over
+	write("4.jsonl", "/p", "another subagent", Date.now() + 5000);
+	assert.equal(await locator.locate(dir, "/p", now - 3_600_000, async () => screen), mine);
+	// a /new in that pi: the screen now shows the new conversation
+	const fresh = write("5.jsonl", "/p", "brand new conversation about something", Date.now() + 10_000);
+	screen = "brand new conversation about something";
+	assert.equal(await locator.locate(dir, "/p", now - 3_600_000, async () => screen), fresh);
+	assert.equal(await new SessionLocator().locate(dir, "/nowhere", 0, async () => ""), undefined);
+});
+
+test("directVoiceInstructions names the project and carries the conversation's tail", () => {
+	const metaDir = new URL("../src/meta", import.meta.url).pathname;
+	const text = directVoiceInstructions(metaDir, "trapla", [
+		{ role: "user", text: "why is the drag broken?" },
+		{ role: "assistant", text: "Because the hit test uses stale bounds." },
+	]);
+	assert.match(text, /\*\*trapla\*\* project/);
+	assert.doesNotMatch(text, /\{\{project\}\}/);
+	assert.match(text, /User: why is the drag broken\?\n\nAgent: Because the hit test/);
+	assert.doesNotMatch(directVoiceInstructions(metaDir, "x", []), /Where the conversation is/);
 });

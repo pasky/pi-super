@@ -119,6 +119,25 @@ async function main() {
 	// a second project group for the drawer, and the window options the pi
 	// tmux-agent-state extension publishes, so the list has every state to show
 	sh("tmux", ["-L", SOCKET, "new-window", "-d", "-t", "phone", "-n", "scratch", "-c", STATE_DIR, "bash"]);
+	// a pi to talk to directly: titled "pi", its conversation in a session file
+	const piSessions = join(STATE_DIR, "pi-sessions");
+	mkdirSync(piSessions);
+	const fakePi = join(STATE_DIR, "fake-pi.cjs");
+	const piEntries = [
+		{ role: "user", content: "why does the drag snap back on the second road?" },
+		{ role: "assistant", content: [{ type: "text", text: "Checking the hit test." }, { type: "toolCall", id: "t1", name: "bash", arguments: { command: "rg -n hitTest src/" } }], stopReason: "toolUse" },
+		{ role: "toolResult", toolCallId: "t1", content: [{ type: "text", text: "src/drag.ts:88: hitTest(bounds)" }] },
+		{ role: "assistant", content: [{ type: "text", text: "**Found it.** `hitTest` uses the bounds cached at drag start, so once the first road reroutes, the second one is tested against stale geometry.\n\n1. recompute bounds on every move\n2. or invalidate on reroute\n\nI'd go with 2 — want me to?" }], stopReason: "stop" },
+	];
+	writeFileSync(
+		fakePi,
+		`process.title = "pi";
+require("node:fs").writeFileSync(process.env.PI_CODING_AGENT_SESSION_DIR + "/s.jsonl", ${JSON.stringify(
+			[JSON.stringify({ type: "session", version: 3, id: "s", cwd: STATE_DIR }), ...piEntries.map((m, i) => JSON.stringify({ type: "message", id: `e${i}`, parentId: i ? `e${i - 1}` : null, message: m }))].join("\n") + "\n",
+		)});
+setInterval(() => {}, 1000);`,
+	);
+	sh("tmux", ["-L", SOCKET, "new-window", "-d", "-t", "phone", "-n", "deep", "-c", STATE_DIR, "-e", `PI_CODING_AGENT_SESSION_DIR=${piSessions}`, `node ${fakePi}`]);
 	const now = Math.floor(Date.now() / 1000);
 	for (const [win, st, ago] of [
 		["agent", "working", 95],
@@ -660,6 +679,34 @@ async function main() {
 	await c.shot("05c-call-bar");
 	log("call layout:", JSON.stringify(callLayout));
 
+	// direct mode: 💬 on a pi's row in the drawer turns the chat into that pi's conversation
+	await c.evaluate(`document.getElementById("btn-menu").click(); 1`);
+	await wait(800);
+	const talkRows = await c.evaluate(`[...document.querySelectorAll("#window-list .wrow")].filter((r) => r.querySelector(".talk")).map((r) => r.querySelector(".name").textContent)`);
+	await c.evaluate(`(() => {
+    const id = window.piSuper.state.windows.find((w) => w.name === "deep").id;
+    document.querySelector('#window-list .wrow[data-window="' + id + '"] .talk').click();
+    return 1; })()`);
+	await wait(2500);
+	const vis = `(id) => { const e = document.getElementById(id); return !!(e.offsetWidth || e.offsetHeight); }`;
+	const direct = await c.evaluate(`(() => {
+    const vis = ${vis};
+    return {
+      view: window.piSuper.state.view,
+      target: window.piSuper.meta.target ? window.piSuper.meta.target.label : null,
+      state: document.getElementById("call-state").textContent,
+      superBtn: vis("btn-super"), newBtn: vis("btn-new-session"), dialBtn: vis("btn-dial"),
+      placeholder: document.getElementById("input").placeholder,
+      chat: [...document.querySelectorAll("#meta .chat")].map((e) => e.className.replace("chat ", "") + ":" + e.textContent.slice(0, 30)),
+    };
+  })()`);
+	log("direct mode:", JSON.stringify(direct));
+	await c.shot("05d-direct-chat");
+	await c.evaluate(`document.getElementById("btn-super").click(); 1`);
+	await wait(1500);
+	const backToSuper = await c.evaluate(`(() => { const vis = ${vis}; return { target: window.piSuper.meta.target || null, superBtn: vis("btn-super"), placeholder: document.getElementById("input").placeholder, chat: document.querySelector("#meta").textContent.includes("Found it") }; })()`);
+	log("back to super:", JSON.stringify(backToSuper));
+
 	// simulate the soft keyboard eating 45% of the viewport, like Gboard does
 	await c.send("Emulation.setDeviceMetricsOverride", {
 		...DEVICE,
@@ -782,6 +829,20 @@ async function main() {
 		["touch targets >= 32px tall", metrics.smallestTouchTargets.every((b) => b.h >= 32)],
 		["call bar does not overlay the chat log", callLayout.callH > 0 && callLayout.metaBottom <= callLayout.callTop + 1],
 		["/new reachable in the chat view with no call up", idleBar.barVisible && idleBar.newVisible && !idleBar.hangupVisible],
+		["💬 is offered on pi windows only", talkRows.length >= 2 && talkRows.some((n) => n.includes("deep")) && !talkRows.some((n) => n.includes("notes"))],
+		[
+			"💬 opens that pi's conversation, with tools folded and a way back",
+			direct.view === "meta" &&
+				direct.target !== null &&
+				direct.state.includes(direct.target) &&
+				direct.superBtn &&
+				!direct.newBtn &&
+				direct.dialBtn &&
+				direct.placeholder.startsWith("tell ") &&
+				direct.chat.length === 4 &&
+				direct.chat[2].startsWith("tool:✓ bash"),
+		],
+		["↩ super returns the chat to super", backToSuper.target === null && !backToSuper.superBtn && backToSuper.placeholder === "ask super…" && !backToSuper.chat],
 		["swipe walks windows and comes back", afterSwipe !== beforeSwipe && backSwipe === beforeSwipe],
 		["swipe up/down pages the terminal", pagedKeys === "PageDown,PageUp"],
 		["dragging a window to the top renumbers it to 0", reorder.order.startsWith("0:agent")],

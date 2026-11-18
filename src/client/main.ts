@@ -79,6 +79,8 @@ const state = {
 	clientShowPending: undefined as { window: string; view: "reader"; expiresAt: number } | undefined,
 	/** a sticky "disconnected" notice is showing; the next open says "reconnected" */
 	wasDown: false,
+	/** direct mode: the chat is with the pi in this window, not with super */
+	chatTarget: localStorage.getItem("chatTarget") ?? undefined,
 };
 
 const nearBottom = (e: HTMLElement): boolean => e.scrollTop + e.clientHeight >= e.scrollHeight - 40;
@@ -788,6 +790,19 @@ function windowRow(w: WindowInfo, root: string): HTMLElement {
 	row.append(grip, meta);
 	const badge = agentBadge(w);
 	if (badge) row.append(badge);
+	// A side-agent's pane is named after its launch script's bash, but it publishes an agent
+	// state; a plain pi without the state extension is at least called "pi".
+	if (w.agentState || w.paneCmd === "pi") {
+		const talk = document.createElement("button");
+		talk.className = `talk${state.chatTarget === w.id ? " armed" : ""}`;
+		talk.textContent = "💬";
+		talk.title = "talk to this pi directly (chat and calls go to it, not to super)";
+		talk.onclick = () => {
+			closeDrawer();
+			talkTo(w.id);
+		};
+		row.append(talk);
+	}
 	return row;
 }
 
@@ -838,7 +853,12 @@ const peek = initPeek({
 	// or `cd`ed since, and resolving against the pane's *current* cwd would then quietly
 	// open the same-named file from the wrong worktree. So the capture carries its own.
 	// (The popup always shows the resolved path, which is the check on any guess here.)
-	cwd: () => (state.view === "reader" ? state.readerCwd : activeWindow()?.paneCwd ?? ""),
+	cwd: () =>
+		state.view === "reader"
+			? state.readerCwd
+			: state.view === "meta" && meta.target
+				? meta.target.cwd
+				: (activeWindow()?.paneCwd ?? ""),
 	status,
 });
 for (const host of [el.reader, el.meta]) {
@@ -915,7 +935,7 @@ function setView(view: "raw" | "reader" | "meta"): void {
 	document.body.classList.toggle("meta-view", view === "meta");
 	el.abort.hidden = view !== "meta";
 	$("btn-insert").hidden = view === "meta"; // "insert without Enter" is a terminal thing
-	el.input.placeholder = view === "meta" ? "ask super…" : "prompt…";
+	el.input.placeholder = view === "meta" ? (meta.target ? `tell ${meta.target.label}…` : "ask super…") : "prompt…";
 	$("btn-view").textContent = view === "reader" ? "▣" : "📖";
 	refreshCallButton();
 	refreshCallBar();
@@ -940,7 +960,8 @@ function setView(view: "raw" | "reader" | "meta"): void {
  * target and swapped in and out of the one textarea as the target changes.
  */
 function draftKey(): string | undefined {
-	if (state.view === "meta") return "draft:meta";
+	// each conversation its own draft: super's, and every pi talked to directly
+	if (state.view === "meta") return state.chatTarget ? `draft:meta:${state.chatTarget}` : "draft:meta";
 	const w = activeWindow();
 	return w ? `draft:${w.id}` : undefined;
 }
@@ -982,7 +1003,7 @@ function syncDraft(): void {
 
 /** Windows die; their drafts must not pile up in localStorage forever. */
 function pruneDrafts(): void {
-	const live = new Set(state.windows.map((w) => `draft:${w.id}`));
+	const live = new Set(state.windows.flatMap((w) => [`draft:${w.id}`, `draft:meta:${w.id}`]));
 	live.add("draft:meta");
 	for (const k of Object.keys(localStorage)) {
 		if (k.startsWith("draft:") && !live.has(k)) localStorage.removeItem(k);
@@ -1081,7 +1102,38 @@ function refreshCallButton(): void {
 	btn.classList.toggle("busy", voice.state === "connecting" || metaBusy);
 }
 
-const meta = createMeta(el.meta);
+const meta = createMeta(el.meta, { target: state.chatTarget });
+
+/** Direct mode: the chat (and the next call) is with that window's pi. */
+function talkTo(window: string | undefined): void {
+	setChatTarget(window);
+	meta.setTarget(window);
+	setView("meta");
+}
+
+function setChatTarget(window: string | undefined): void {
+	if (window === state.chatTarget) return;
+	state.chatTarget = window;
+	if (window) localStorage.setItem("chatTarget", window);
+	else localStorage.removeItem("chatTarget");
+	voice.target = window;
+	// The speech session was briefed for the other brain: the voice of super would go on
+	// talking as super to a pi (or the other way round). Same call, new briefing.
+	if (voice.state === "live" || voice.state === "connecting") voice.redial();
+	syncDraft();
+	renderWindowList();
+}
+
+meta.onTarget = (target) => {
+	// the server has the final say: a window that is gone, or a server without direct mode
+	setChatTarget(target?.window);
+	if (state.view === "meta") el.input.placeholder = target ? `tell ${target.label}…` : "ask super…";
+	refreshCallBar();
+};
+meta.onTargetFailed = (window, error) => {
+	const w = state.windows.find((x) => x.id === window);
+	status(`can't talk to ${w ? `${w.index}:${w.name}` : window} directly: ${error}`, 6000, true);
+};
 meta.onState = (s) => {
 	metaBusy = s.busy;
 	refreshCallButton();
@@ -1110,12 +1162,15 @@ meta.onShowWindow = ({ window, view }) => {
 };
 
 const voice = createVoice(meta);
+voice.target = state.chatTarget;
 meta.onSpeak = ({ message, kind }) => {
 	const fate = voice.pushUpdate(message, kind);
 	// An update the call could not take is exactly the one worth putting on screen, even
 	// in the chat view where it is also a 🔊 line: otherwise super looks like it went quiet.
-	if (fate === "queued") status(`🔊 ${message} — will be spoken on your next turn`, 8000);
-	else if (state.view !== "meta") status(`🔊 ${message}`, 6000);
+	// a pi's reply (direct mode) can be pages long; the toast only has to say that it came
+	const shown = message.length > 200 ? `${message.slice(0, 200)}…` : message;
+	if (fate === "queued") status(`🔊 ${shown} — will be spoken on your next turn`, 8000);
+	else if (state.view !== "meta") status(`🔊 ${shown}`, 6000);
 };
 /**
  * gpt-live (the ChatGPT/Codex realtime model) is the mode this thing is built around;
@@ -1173,11 +1228,17 @@ function refreshCallBar(detail?: string): void {
 	// — rather than sitting there showing where the last one came out.
 	$("btn-speaker").hidden = s !== "live" || callRoutes.length < 2;
 	$("btn-hangup").hidden = idle;
-	$("btn-new-session").hidden = !idle;
+	const target = meta.target;
+	// /new would be the pi's /new: the user's own session, theirs to type
+	$("btn-new-session").hidden = !idle || target !== undefined;
+	$("btn-super").hidden = target === undefined;
+	$("btn-dial").hidden = !idle;
 	el.callState.textContent = idle
-		? "not on a call"
+		? target
+			? `talking directly to ${target.label}`
+			: "not on a call"
 		: s === "live"
-			? "connected — talk to super"
+			? `connected — talk to ${target ? target.label : "super"}`
 			: detail
 				? `${s}: ${detail}`
 				: s;
@@ -1257,6 +1318,15 @@ $("btn-call").onclick = () => {
 	dictate.stop(); // the call is about to want the microphone
 	setView("meta");
 	if (!dialFailed && (voice.state === "idle" || voice.state === "error")) void voice.start();
+};
+$("btn-dial").onclick = () => {
+	dictate.stop();
+	dialFailed = false;
+	void voice.start();
+};
+$("btn-super").onclick = () => {
+	talkTo(undefined);
+	status("back to super", 2000);
 };
 $("btn-hangup").onclick = () => {
 	dialFailed = false;

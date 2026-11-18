@@ -558,6 +558,19 @@ footer {
 	color: #f85149;
 }
 
+/* talk to this pi directly: a thumb-sized target at the row's end, away from the grip */
+.wrow .talk {
+	flex: 0 0 auto;
+	padding: 5px 8px;
+	font-size: 15px;
+	line-height: 1;
+}
+
+#btn-super {
+	font-size: 13px;
+	white-space: nowrap;
+}
+
 .wrow .name.active {
 	color: var(--accent);
 }

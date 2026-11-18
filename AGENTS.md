@@ -38,6 +38,8 @@ explicitly that the server was restarted.
   throwaway tmux; drives touch gestures, writes screenshots to `/tmp/pi-super-shots/` and
   runs layout/behaviour checks. This is the only place phone layout is verified — look at
   the screenshots, not just the PASS lines.
+- `node tests/direct-chat.mjs` — direct mode (talking to one pi in a window) end to end:
+  a fake pi TUI on a throwaway tmux, real server, the chat socket switched to it.
 - `node tests/smoke.mjs <url> <token>` — e2e against a live tmux; needs a throwaway session
   (it types into panes and kills windows). Extract the token with
   `grep -oP 'token=\K\S+'`, or start the server with `--auth token`.

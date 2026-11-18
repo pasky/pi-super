@@ -32,6 +32,10 @@
 					<div id="call-warn" hidden></div>
 				</div>
 				<div id="call-buttons">
+					<!-- direct mode only: leave the pi's conversation for super's -->
+					<button id="btn-super" title="back to super" hidden>↩ super</button>
+					<!-- no call up: dial without leaving the chat -->
+					<button id="btn-dial" title="call" aria-label="call" hidden>📞</button>
 					<button id="btn-mute" title="mute the mic" aria-label="mute">🎙</button>
 					<!-- only in the Android app, which is the only place we can move the call's audio -->
 					<button id="btn-speaker" title="speaker / earpiece" aria-label="speaker" hidden>🔊</button>

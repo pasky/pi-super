@@ -78,6 +78,33 @@ and 🤫 *hush* (or the headset button) shut super up without ending anything. T
 the chat after the call ends to carry **/new**, which forgets the conversation and starts a
 fresh super session (tap twice — it asks first).
 
+### Deep work: talk to one pi directly
+
+Sometimes the middleman is in the way — you want a long back-and-forth with the agent that
+is actually doing the work. Tap 💬 on a pi's row in the window list (≡) and the chat *becomes
+that pi's conversation*: its session as chat bubbles, tool calls folded in, what you type goes
+straight into its editor (Enter while it works queues it as steering, as at the desk), ■
+interrupts it. Call (📞) from there and the voice is that pi's voice: your words go to it, its
+replies are told to you for the ear — conclusion first, code and paths left on the screen.
+**↩ super** in the bar takes you back.
+
+Nothing about the pi changes: it stays your TUI in its window, usable from the desktop at the
+same time. pi-super only reads its session file and types into its pane — and refuses to
+type at all once pi is no longer in the foreground there (exited to a shell, suspended).
+
+The session file is found without any setup (the pane's process tree, pi's session-dir rules,
+and what is on its screen when several sessions could be it). A pi that publishes its file
+as the tmux option `@agent_session` is found exactly — e.g. in a global extension:
+
+```ts
+const pane = process.env.TMUX_PANE;
+pi.on("session_start", (_e, ctx) => {
+	const file = ctx.sessionManager.getSessionFile();
+	if (pane && file) execFile("tmux", ["set-option", "-w", "-t", pane, "@agent_session", file]);
+});
+pi.on("session_shutdown", () => pane && execFileSync("tmux", ["set-option", "-wu", "-t", pane, "@agent_session"]));
+```
+
 YMMV, but pi-super is best combined with [**pi-side-agents**](https://github.com/pasky/pi-side-agents) that allow seamless
 parallel work on multiple prompts in the same project using tmux windows (and
 worktrees, handled transparently behind the scenes).

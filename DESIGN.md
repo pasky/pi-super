@@ -131,6 +131,26 @@ away. Deliberately thin — the models already know tmux.
   audio, headset buttons) needs the M4 thin native wrapper that owns the audio session,
   reusing the same web UI.
 
+### 3a. Direct mode (one pi, no super)
+
+The chat — and a call placed from it — can be switched from super to the pi in one window,
+per client (`{t:"target"}` on `/ws/meta`, or `?target=@N` on connect so the first `init` is
+already the right conversation). The pi is not touched: `PaneChat` (server/pane-chat.ts)
+tails its session JSONL for the transcript (active branch only — the file is a tree) and
+types prompts into the pane with a bracketed paste, like `tmux_send`. The session file is
+`@agent_session` if the pi publishes it, else inferred: the pane's process tree gives the pi
+process (comm `pi`), its environ and cwd give pi's session dir, and among the candidate files
+the one whose entries account for most of the screen wins — sticky, because subagents keep
+writing fresher sessions into the same directory. Before typing, the pi must still be the
+pane's foreground process group: once it has exited the paste would *run* in a shell.
+
+Every prompt carries the conversation it was typed in, and the server drops one that
+outlived a switch rather than deliver it to the other brain. The voice is briefed per target
+(`direct-voice-prompt.md`, plus the conversation's last exchanges instead of super's
+catch-up request, which would land in the user's own session as a prompt); switching mid-call
+redials inside the same native call. A pi's turn answer is its `final`, narration between
+tool calls a `status`.
+
 ### 3b. Authentication (passkeys)
 
 A tailnet gives *reachability*; it does not give *authorization*. Any device on the

@@ -22,6 +22,14 @@ export interface MetaState {
 	model?: string;
 }
 
+/** Direct mode: the chat is with one pi in one tmux window instead of with super. */
+export interface ChatTarget {
+	window: string;
+	/** project (and worktree) the pi works in, for saying who you are talking to */
+	label: string;
+	cwd: string;
+}
+
 export interface MetaApi {
 	/** source is recorded in the server's prompt log, so a lost prompt says where it came from */
 	send(text: string, source?: "chat" | "voice" | "forwarded"): void;
@@ -37,6 +45,13 @@ export interface MetaApi {
 	onBuild?: (build: string) => void;
 	/** apply the view's decide() again (it may depend on time or call state) */
 	refresh(): void;
+	/** talk to the pi in this window (undefined: back to super) */
+	setTarget(window: string | undefined): void;
+	/** who the server says this chat is with right now (undefined: super) */
+	readonly target: ChatTarget | undefined;
+	onTarget?: (target: ChatTarget | undefined) => void;
+	/** the server would not (or no longer will) let this chat talk to that window */
+	onTargetFailed?: (window: string, error: string) => void;
 }
 
 /** How one item looks in a view that decides with the whole conversation in sight. */
@@ -58,6 +73,8 @@ export interface MetaViewOptions {
 	speakPrefix?: string;
 	/** what a non-tool item says on screen (default: its text) */
 	text?: (item: ChatItem) => string;
+	/** start in direct mode with the pi in this window */
+	target?: string;
 }
 
 export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): MetaApi {
@@ -67,6 +84,9 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 	let ws: WebSocket | undefined;
 	let backoff = 500;
 	let lastActiveAt = 0;
+	/** the window asked for — carried by every (re)connect, so the first init is already the right chat */
+	let wanted = view.target;
+	let target: ChatTarget | undefined;
 
 	// Voice/chat input must survive a reconnect rather than vanish into a closed socket.
 	const outbox: string[] = [];
@@ -93,7 +113,10 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 	const api: MetaApi = {
 		send(text, source = "chat") {
 			if (!text.trim()) return;
-			post({ t: "prompt", text, source });
+			// Addressed: a prompt still queued (or a voice hand-off still in flight) when the
+			// chat switches must not land in the other conversation — into a pi's pane it
+			// would be typed, and super's words are not that pi's business.
+			post({ t: "prompt", text, source, target: wanted ?? null });
 			// Sending is also a request to *watch*: if the log was scrolled up (or the keyboard
 			// resize left it a few pixels off the bottom), the echo of what was just said lands
 			// below the fold and the send reads as having gone nowhere.
@@ -112,6 +135,15 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 			const stick = atBottom();
 			applyView();
 			if (stick) container.scrollTop = container.scrollHeight;
+		},
+		setTarget(window) {
+			if (window === wanted) return;
+			wanted = window;
+			// not queued: a reconnect carries `wanted` in its URL anyway
+			if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: "target", window: window ?? null }));
+		},
+		get target() {
+			return target;
 		},
 	};
 
@@ -163,7 +195,7 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 
 	function connect(): void {
 		const proto = location.protocol === "https:" ? "wss:" : "ws:";
-		ws = new WebSocket(`${proto}//${location.host}/ws/meta`);
+		ws = new WebSocket(`${proto}//${location.host}/ws/meta${wanted ? `?target=${encodeURIComponent(wanted)}` : ""}`);
 		ws.onopen = () => {
 			backoff = 500;
 			while (outbox.length > 0 && ws?.readyState === WebSocket.OPEN) ws.send(outbox.shift() as string);
@@ -178,6 +210,10 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 					items.clear();
 					container.replaceChildren();
 					for (const item of msg.transcript as ChatItem[]) render(item);
+					target = (msg.target as ChatTarget | null | undefined) ?? undefined;
+					// a server too old to know direct mode answers every target with super
+					if (!target && wanted && !("target" in msg)) wanted = undefined;
+					api.onTarget?.(target);
 					api.onState?.(msg.state as MetaState);
 					if (typeof msg.build === "string" && msg.build) api.onBuild?.(msg.build);
 					break;
@@ -192,6 +228,10 @@ export function createMeta(container: HTMLElement, view: MetaViewOptions = {}): 
 					break;
 				case "speak":
 					api.onSpeak?.(msg as unknown as { message: string; kind: string });
+					break;
+				case "targetFailed":
+					if (msg.window === wanted) wanted = undefined;
+					api.onTargetFailed?.(String(msg.window ?? ""), String(msg.error ?? "refused"));
 					break;
 				case "clientControl":
 					if (msg.action === "showWindow" && typeof msg.window === "string") {

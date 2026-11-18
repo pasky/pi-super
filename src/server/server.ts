@@ -8,6 +8,7 @@ import { buildVocabulary, dictationInstructions } from "./dictation.js";
 import { readPeek } from "./files.js";
 import { type ChatAgent, type ChatItem, MetaAgent } from "./meta.js";
 import { MuaddibAgent } from "./muaddib.js";
+import { PaneChat } from "./pane-chat.js";
 import { scrollBottomKey } from "./pi-keybindings.js";
 import { PromptLog } from "./prompts.js";
 import { SESSION_PREFIX, sweepStaleSessions, TermConnection } from "./term.js";
@@ -118,6 +119,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		return fwd || req.socket.remoteAddress || "?";
 	};
 	const metaClients = new Set<WebSocket>();
+	/** chat clients talking straight to a pi in a window (direct mode) rather than to super */
+	const directClients = new Map<WebSocket, PaneChat>();
 	const inactiveMetaClients = new Set<WebSocket>();
 	/** Last foreground/interacting browser; meta UI commands must never move every client. */
 	let activeMetaClient: WebSocket | undefined;
@@ -165,7 +168,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 
 	const broadcastMeta = (msg: unknown) => {
 		const data = JSON.stringify(msg);
-		for (const ws of metaClients) if (ws.readyState === WebSocket.OPEN) ws.send(data);
+		for (const ws of metaClients) if (ws.readyState === WebSocket.OPEN && !directClients.has(ws)) ws.send(data);
 	};
 	meta.on("item", (item: ChatItem) => {
 		if (item.kind === "system") log(`meta: ${item.text}`);
@@ -181,7 +184,12 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		const request = control as { action: string; window: string; view: string };
 		// If presence was lost to a reconnect, one client is unambiguous. With several,
 		// doing nothing is better than switching the wrong person's desktop or phone.
-		const target = chooseActiveMetaClient(metaClients, activeMetaClient, inactiveMetaClients);
+		// a client in direct mode is not in super's conversation, so not one super can steer
+		const target = chooseActiveMetaClient(
+			[...metaClients].filter((ws) => !directClients.has(ws)),
+			activeMetaClient && !directClients.has(activeMetaClient) ? activeMetaClient : undefined,
+			inactiveMetaClients,
+		);
 		if (!target) {
 			log(`meta: client control dropped (no unambiguous active client): ${request.action} ${request.window}`);
 			meta.note(`could not switch the app to ${request.window}: no single active client`);
@@ -257,6 +265,32 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		const first = real[0];
 		if (!first) throw new Error("no tmux sessions found — start tmux first");
 		return first.name;
+	}
+
+	/**
+	 * A call in direct mode is the voice of one pi, and joins that pi's conversation wherever
+	 * it is — so it is told what was said last, instead of asking the pi for a recap that
+	 * would land in the user's own session as a prompt they never typed.
+	 */
+	async function directInstructions(window: string): Promise<string | undefined> {
+		if (!/^@\d+$/.test(window)) return undefined;
+		let chat = [...directClients.values()].find((c) => c.window === window);
+		let temp: PaneChat | undefined;
+		if (!chat) {
+			temp = new PaneChat(tmux, window);
+			try {
+				await temp.start();
+			} catch {
+				temp.dispose();
+				return undefined;
+			}
+			chat = temp;
+		}
+		try {
+			return chat.target ? directVoiceInstructions(cfg.metaDir, chat.target.label, chat.recent()) : undefined;
+		} finally {
+			temp?.dispose();
+		}
 	}
 
 	/**
@@ -649,13 +683,15 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				const asked = url.searchParams.get("voice");
 				if (asked && voice.provider === "codex" && CODEX_VOICES.includes(asked)) voice.voice = asked;
 				const sdp = (await readBody(req, 1024 * 1024)).toString("utf8");
+				const direct = url.searchParams.get("target");
 				// same session, different job: ?mode=dictation asks the model to be a microphone
 				const instructions =
 					url.searchParams.get("mode") === "dictation"
 						? dictationInstructions(cfg.metaDir, await screenVocabulary(url))
-						: // No catch-up request in simple mode: the voice there is a pure relay that needs no
+						: ((direct && !simple && (await directInstructions(direct))) ||
+							// No catch-up request in simple mode: the voice there is a pure relay that needs no
 							// context, and the request would land in her conversation as one she never made.
-							voiceInstructions(cfg.metaDir, simple ? 0 : meta.conversationTurns, simple ? "simple-voice-prompt.md" : undefined, simple ? cfg.lang : undefined);
+							voiceInstructions(cfg.metaDir, simple ? 0 : meta.conversationTurns, simple ? "simple-voice-prompt.md" : undefined, simple ? cfg.lang : undefined));
 				const result = await negotiateOffer(voice, sdp, instructions);
 				if (!result.ok) {
 					sendJson(res, result.status >= 400 ? result.status : 502, { error: result.error });
@@ -782,7 +818,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			}
 			wss.handleUpgrade(req, socket, head, (ws) => {
 				if (who) socketAuth.set(ws, who);
-				onMetaConnection(ws, clientIp(req));
+				onMetaConnection(ws, clientIp(req), url.searchParams.get("target"));
 			});
 			return;
 		}
@@ -990,20 +1026,81 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		}
 	}
 
-	function onMetaConnection(ws: WebSocket, ip: string): void {
+	function onMetaConnection(ws: WebSocket, ip: string, initialTarget: string | null): void {
 		log(`meta ws: ${ip} connected`);
 		metaClients.add(ws);
 		const send = (msg: unknown) => {
 			if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
 		};
-		// build: the simple app has no terminal socket, whose hello is how the full one learns
-		// it is running a stale bundle
-		send({ t: "init", transcript: meta.transcript, state: meta.state, build: clientBuild() });
-		// the recovered prompts have now reached a screen; stop carrying them
-		if (unread.length > 0) {
-			prompts.answered(unread);
-			unread = [];
-		}
+		/** the conversation on this client's screen: super's, or one pi's (direct mode) */
+		const sendInit = () => {
+			const direct = directClients.get(ws);
+			// build: the simple app has no terminal socket, whose hello is how the full one
+			// learns it is running a stale bundle
+			send({
+				t: "init",
+				transcript: direct ? direct.transcript : meta.transcript,
+				state: direct ? direct.state : meta.state,
+				target: direct?.target ? { window: direct.target.window, label: direct.target.label, cwd: direct.target.cwd } : null,
+				build: clientBuild(),
+			});
+			if (direct) return;
+			// the recovered prompts have now reached a screen; stop carrying them
+			if (unread.length > 0) {
+				prompts.answered(unread);
+				unread = [];
+			}
+		};
+		/** bumped by every retarget, so a slow one cannot land after the one that replaced it */
+		let targetGen = 0;
+		const retarget = async (window: string | undefined): Promise<void> => {
+			const gen = ++targetGen;
+			directClients.get(ws)?.dispose();
+			directClients.delete(ws);
+			// only a tmux window id: anything else is somebody probing our tmux targets
+			if (!window || simple || !/^@\d+$/.test(window)) {
+				if (window) send({ t: "targetFailed", window, error: simple ? "not in simple mode" : "bad window id" });
+				sendInit();
+				return;
+			}
+			const chat = new PaneChat(tmux, window);
+			try {
+				await chat.start();
+			} catch (err) {
+				chat.dispose();
+				if (gen !== targetGen) return;
+				log(`meta ws: ${ip} direct chat with ${window} refused: ${String((err as Error).message)}`);
+				send({ t: "targetFailed", window, error: String((err as Error).message) });
+				sendInit();
+				return;
+			}
+			if (gen !== targetGen || ws.readyState !== WebSocket.OPEN) {
+				chat.dispose();
+				return;
+			}
+			directClients.set(ws, chat);
+			log(`meta ws: ${ip} talking directly to ${window} (${chat.target?.label})`);
+			chat.on("item", (item: ChatItem) => send({ t: "item", item }));
+			chat.on("state", (state) => send({ t: "state", state }));
+			chat.on("speak", (speak: { message: string; kind: string }) => {
+				log(`direct ${window}: speak/${speak.kind}: ${preview(speak.message)}`);
+				send({ t: "speak", ...speak });
+			});
+			chat.on("reset", sendInit);
+			chat.on("log", (chunk: string) => process.stderr.write(chunk));
+			chat.on("gone", () => {
+				if (directClients.get(ws) !== chat) return;
+				send({ t: "targetFailed", window, error: "that window is gone" });
+				void retarget(undefined);
+			});
+			sendInit();
+		};
+		/**
+		 * Messages are handled strictly in order, each after the retarget before it has
+		 * landed: a prompt sent right behind a switch (or flushed from the outbox right behind
+		 * the reconnect that carries the target) must reach the conversation it was typed in.
+		 */
+		let queue: Promise<void> = initialTarget ? retarget(initialTarget) : Promise.resolve(sendInit());
 		ws.on("message", (data) => {
 			let msg: Record<string, unknown>;
 			try {
@@ -1011,70 +1108,99 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			} catch {
 				return;
 			}
-			try {
-				switch (msg.t) {
-					case "active":
-						inactiveMetaClients.delete(ws);
-						activeMetaClient = ws;
-						break;
-					case "inactive":
-						inactiveMetaClients.add(ws);
-						if (activeMetaClient === ws) activeMetaClient = undefined;
-						break;
-					case "prompt": {
-						// A prompt identifies its client, but a background client remains ineligible;
-						// it must report foreground activity before asking to move a screen.
-						if (!inactiveMetaClients.has(ws)) activeMetaClient = ws;
-						const text = String(msg.text ?? "");
-						// The journal is the only place to see whether a *voice* prompt ever
-						// reached the agent: the phone shows the chat, but when nothing comes
-						// back there is no way to tell "never sent" from "agent wedged".
-						log(`meta ws: ${ip} prompt${meta.state.busy ? " (busy, steering)" : ""}: ${preview(text)}`);
-						const images = msg.images as Array<{ data: string; mimeType: string }> | undefined;
-						// on disk before the agent gets it: a turn that wedges must not take the
-						// user's words down with it (see PromptLog)
-						owed.push(prompts.record(text, String(msg.source ?? "chat"), images?.length ? { images: images.length } : undefined));
-						// a safety net nobody knows is torn is worse than no safety net
-						if (prompts.broken) log(`meta ws: WARNING prompt log is not writable (${prompts.broken}) — ${prompts.file}`);
-						meta.prompt(text, images);
-						break;
-					}
-					case "abort":
-						meta.abort();
-						break;
-					// What the call actually heard and said. Only the journal gets it: without it,
-					// "did that ever reach the agent?" has no answer — prompts are logged, but a turn
-					// the voice model handled (or dropped) itself leaves no trace anywhere.
-					case "voiceTranscript": {
-						const role = msg.role === "user" ? "user" : "assistant";
-						const text = String(msg.text ?? "").trim();
-						log(`voice: ${role === "user" ? "heard" : "said"}: ${preview(text, 200)}`);
-						// simple mode shows the call as it happened (docs/simple.md)
-						if (simple && text) meta.voice(role, text);
-						break;
-					}
-					// the simple app has no terminal socket, whose pong is how a page notices a
-					// client-only redeploy
-					case "ping":
-						send({ t: "pong", build: clientBuild() });
-						break;
-					case "newSession":
-						meta.newSession();
-						send({ t: "init", transcript: meta.transcript, state: meta.state });
-						break;
-					case "start":
-						meta.start();
-						send({ t: "state", state: meta.state });
-						break;
-					case "stop":
-						meta.stop();
-						break;
-				}
-			} catch (err) {
-				send({ t: "error", error: String((err as Error).message) });
-			}
+			queue = queue.then(() => onMetaMessage(msg)).catch((err: Error) => send({ t: "error", error: String(err.message) }));
 		});
+		const onMetaMessage = async (msg: Record<string, unknown>): Promise<void> => {
+			switch (msg.t) {
+				case "active":
+					inactiveMetaClients.delete(ws);
+					activeMetaClient = ws;
+					break;
+				case "inactive":
+					inactiveMetaClients.add(ws);
+					if (activeMetaClient === ws) activeMetaClient = undefined;
+					break;
+				case "target":
+					await retarget(typeof msg.window === "string" ? msg.window : undefined);
+					break;
+				case "prompt": {
+					const direct = directClients.get(ws);
+					// a prompt says which conversation it was typed in; one that outlived a switch
+					// is dropped rather than typed into some other pi (or told to super)
+					const meant = "target" in msg ? (typeof msg.target === "string" ? msg.target : null) : undefined;
+					if (meant !== undefined && meant !== (direct?.window ?? null)) {
+						log(`meta ws: ${ip} dropped a prompt meant for ${meant ?? "super"}: ${preview(String(msg.text ?? ""))}`);
+						const note = `not sent — it was meant for ${meant ?? "super"}, and this chat has moved on: ${preview(String(msg.text ?? ""))}`;
+						if (direct) direct.note(note);
+						else meta.note(note);
+						break;
+					}
+					if (direct) {
+						const text = String(msg.text ?? "");
+						log(`meta ws: ${ip} prompt → ${direct.window}: ${preview(text)}`);
+						if (!text.trim()) break;
+						// The pi reads it as typed text, so say where it came from: a transcript is
+						// worded loosely and may be misheard, which is worth knowing when answering.
+						const typed = msg.source === "voice" || msg.source === "forwarded" ? `[voice] ${text}` : text;
+						direct.prompt(typed).catch((err: Error) => direct.note(`not sent: ${err.message}`));
+						break;
+					}
+					// A prompt identifies its client, but a background client remains ineligible;
+					// it must report foreground activity before asking to move a screen.
+					if (!inactiveMetaClients.has(ws)) activeMetaClient = ws;
+					const text = String(msg.text ?? "");
+					// The journal is the only place to see whether a *voice* prompt ever
+					// reached the agent: the phone shows the chat, but when nothing comes
+					// back there is no way to tell "never sent" from "agent wedged".
+					log(`meta ws: ${ip} prompt${meta.state.busy ? " (busy, steering)" : ""}: ${preview(text)}`);
+					const images = msg.images as Array<{ data: string; mimeType: string }> | undefined;
+					// on disk before the agent gets it: a turn that wedges must not take the
+					// user's words down with it (see PromptLog)
+					owed.push(prompts.record(text, String(msg.source ?? "chat"), images?.length ? { images: images.length } : undefined));
+					// a safety net nobody knows is torn is worse than no safety net
+					if (prompts.broken) log(`meta ws: WARNING prompt log is not writable (${prompts.broken}) — ${prompts.file}`);
+					meta.prompt(text, images);
+					break;
+				}
+				case "abort":
+					if (directClients.has(ws)) void directClients.get(ws)?.abort().catch(() => {});
+					else meta.abort();
+					break;
+				// What the call actually heard and said. Only the journal gets it: without it,
+				// "did that ever reach the agent?" has no answer — prompts are logged, but a turn
+				// the voice model handled (or dropped) itself leaves no trace anywhere.
+				case "voiceTranscript": {
+					const role = msg.role === "user" ? "user" : "assistant";
+					const text = String(msg.text ?? "").trim();
+					log(`voice: ${role === "user" ? "heard" : "said"}: ${preview(text, 200)}`);
+					// simple mode shows the call as it happened (docs/simple.md)
+					if (simple && text) meta.voice(role, text);
+					break;
+				}
+				// the simple app has no terminal socket, whose pong is how a page notices a
+				// client-only redeploy
+				case "ping":
+					send({ t: "pong", build: clientBuild() });
+					break;
+				case "newSession":
+					// a pi in a window is the user's own session, and /new there is theirs to type
+					if (directClients.has(ws)) break;
+					meta.newSession();
+					sendInit();
+					break;
+				case "start":
+					meta.start();
+					send({ t: "state", state: meta.state });
+					break;
+				case "stop":
+					meta.stop();
+					break;
+			}
+		};
 		const drop = () => {
+			targetGen++;
+			directClients.get(ws)?.dispose();
+			directClients.delete(ws);
 			if (activeMetaClient === ws) activeMetaClient = undefined;
 			inactiveMetaClients.delete(ws);
 			if (metaClients.delete(ws)) log(`meta ws: ${ip} disconnected`);
@@ -1094,6 +1220,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			// sockets first: a prompt arriving while the agent winds down would start it again
 			for (const ws of wss.clients) ws.terminate();
 			await meta.stop();
+			for (const chat of directClients.values()) chat.dispose();
+			directClients.clear();
 			for (const term of live) await term.dispose();
 			live.clear();
 			metaClients.clear();
@@ -1136,6 +1264,25 @@ export function voiceInstructions(metaDir: string, priorTurns: number, promptFil
 	// has been talking to all morning as a stranger and makes them repeat themselves.
 	if (priorTurns > 0) {
 		base += `\n\n## This call joins a conversation already in progress\n\nYou have just been connected, with no memory of anything: this is a fresh speech session.\nsuper is not — it has been working with this user (${priorTurns} exchanges so far) and\nremembers all of it, as does the chat on their screen. They may well have reloaded the\npage mid-conversation, and to them nothing happened.\n\nSo before anything else, and without narrating any of the above, delegate a request for a\nshort catch-up: what has been going on, what is running, and whether anything is waiting\non the user. Greet them in one short sentence while that lands, then lead with it. Never\nask the user to tell you what you missed — super knows.\n`;
+	}
+	return base;
+}
+
+/** Instructions for a call that is the voice of one pi in one window (direct mode). */
+export function directVoiceInstructions(
+	metaDir: string,
+	label: string,
+	recent: Array<{ role: "user" | "assistant"; text: string }>,
+): string {
+	let base: string;
+	try {
+		base = readFileSync(join(metaDir, "direct-voice-prompt.md"), "utf8");
+	} catch {
+		base = "You are the voice of a coding agent working in {{project}}. Delegate everything substantive to it and relay its replies briefly.";
+	}
+	base = base.replaceAll("{{project}}", label);
+	if (recent.length > 0) {
+		base += `\n\n## Where the conversation is\n\nYou have just been connected; the user and the agent were already talking. The last exchanges (for your orientation only — do not read them out unless asked):\n\n${recent.map((r) => `${r.role === "user" ? "User" : "Agent"}: ${r.text}`).join("\n\n")}\n`;
 	}
 	return base;
 }
