@@ -452,6 +452,56 @@ test("a call's words are kept as said: fragments of one utterance merge, and sur
 	);
 });
 
+test("muaddib hears what the voice told her: behind her turn, without echoes of its own answers", async () => {
+	const dir = tempDir("pi-super-muaddib-said-");
+	const fake = join(dir, "fake-muaddib.js");
+	const got = join(dir, "got.jsonl");
+	writeFileSync(
+		fake,
+		`import { appendFileSync } from "node:fs";
+process.send({ type: "ready", mynick: "super" });
+process.on("message", (m) => {
+	appendFileSync(${JSON.stringify(got)}, JSON.stringify(m) + "\\n");
+	if (!m.passive) process.send({ type: "response", id: m.id, server: m.server, channel: m.channel, text: "Ano, prezidentem je Petr Pavel, od března 2023." });
+	process.send({ type: "done", id: m.id });
+});
+process.on("disconnect", () => process.exit(0));
+`,
+	);
+	writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+	const { MuaddibAgent } = await import("../dist/server/muaddib.js");
+	const agent = new MuaddibAgent({ home: dir, bin: fake, stateDir: join(dir, "state"), server: "s", channel: "c", nick: "grandma" });
+	const received = () => (existsSync(got) ? readFileSync(got, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+	const until = async (n) => {
+		for (let i = 0; i < 200 && received().length < n; i++) await new Promise((r) => setTimeout(r, 20));
+	};
+	agent.start();
+	for (let i = 0; i < 100 && !agent.ready; i++) await new Promise((r) => setTimeout(r, 20));
+
+	// the voice answers a turn of hers before it is forwarded: the answer waits for the turn
+	const settled = new Promise((resolve) => agent.once("settled", resolve));
+	agent.voice("user", "Kdo je prezident?");
+	agent.voice("assistant", "Prezidentem je Petr Pavel.");
+	agent.voice("assistant", "Moment.");
+	agent.prompt("Kdo je prezident?");
+	await settled;
+	// reading muaddib's answer out is not news to muaddib; its own offer is
+	agent.voice("assistant", "Ano, prezidentem je Petr Pavel od března 2023.");
+	agent.voice("assistant", "Chceš vědět, kdo byl před ním?");
+	await until(3);
+	await new Promise((r) => setTimeout(r, 100));
+	assert.deepEqual(
+		received().map((m) => [m.nick, m.content, m.passive ?? false]),
+		[
+			["grandma", "Kdo je prezident?", false],
+			["voice", "Prezidentem je Petr Pavel.", true],
+			["voice", "Chceš vědět, kdo byl před ním?", true],
+		],
+	);
+	assert.equal(agent.state.busy, false, "a passive line is not a request");
+	await agent.stop();
+});
+
 // --- meta agent watchdog ---------------------------------------------------
 
 test("client_show tool completion requests a validated foreground-client switch", async () => {

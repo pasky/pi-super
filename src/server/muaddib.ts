@@ -43,6 +43,22 @@ const MAX_RESTART_MS = 300_000;
 const STOP_GRACE_MS = 25_000;
 /** system notes that are about the user, not the process: they outlive a restart (simple.ts retells them) */
 const KEPT_NOTE = /^unanswered since /;
+/**
+ * How long what the voice says is held for the turn of hers it answers: the client forwards
+ * a turn the voice kept up to ~22.5s after it ended (voice.ts FORWARD_GRACE_MS +
+ * FORWARD_QUIET_MAX_MS), and the reply has to reach muaddib behind her words, not before.
+ */
+const VOICE_HOLD_MS = 25_000;
+/** the voice reading muaddib's own answer back is not news to muaddib */
+const ANSWER_ECHO_MS = 180_000;
+
+/** share of `a`'s words that also occur in `b` (case and punctuation blind) — as voice.ts */
+function wordOverlap(a: string, b: string): number {
+	const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+	const wa = words(a);
+	const wb = new Set(words(b));
+	return wa.length ? wa.filter((w) => wb.has(w)).length / wa.length : 0;
+}
 
 /**
  * Simple mode's brain when it is muaddib (docs/simple.md): a `muaddib` child process with
@@ -78,6 +94,15 @@ export class MuaddibAgent extends EventEmitter implements ChatAgent {
 	 * file is append-only and every fragment would otherwise come back as a line of its own.
 	 */
 	private openVoice: { item: ChatItem; at: number; timer: ReturnType<typeof setTimeout> } | undefined;
+	/** muaddib's latest answers, to recognise the voice reading one out */
+	private readonly answers: Array<{ text: string; at: number }> = [];
+	/** a turn of hers was heard and has not been sent yet: what the voice says waits for it */
+	private heardAt = 0;
+	private lastPrompt = { text: "", at: 0 };
+	private heldSaid: string[] = [];
+	private heldTimer: ReturnType<typeof setTimeout> | undefined;
+	/** voice lines for a child that is not ready yet */
+	private readonly unsentSaid: string[] = [];
 
 	constructor(private readonly opts: MuaddibOptions) {
 		super();
@@ -199,6 +224,7 @@ export class MuaddibAgent extends EventEmitter implements ChatAgent {
 				}, this.opts.healthyMs ?? 60_000);
 				this.healthyTimer.unref?.();
 				for (const r of this.requests.values()) if (!r.sent) this.send(r);
+				for (const text of this.unsentSaid.splice(0)) this.sendSaid(text);
 				break;
 			case "response": {
 				const text = String(msg.text ?? "").trim();
@@ -206,6 +232,8 @@ export class MuaddibAgent extends EventEmitter implements ChatAgent {
 				// progress chatter is a status, not the answer: the voice gets it as context
 				// (gpt-live's commentary channel) rather than something to read out
 				const speech = msg.interim ? "status" : "final";
+				this.answers.push({ text, at: Date.now() });
+				if (this.answers.length > 5) this.answers.shift();
 				this.push({ kind: "speak", id: 0, text, speech });
 				this.emit("speak", { message: text, kind: speech });
 				break;
@@ -239,9 +267,61 @@ export class MuaddibAgent extends EventEmitter implements ChatAgent {
 		if (this.ready) this.send(r);
 		// a crashed child is respawned on its own schedule; asking again must not skip the backoff
 		else if (!this.child && !this.restartTimer) this.start();
+		this.lastPrompt = { text: message, at: Date.now() };
+		this.heardAt = 0;
+		this.releaseSaid();
+	}
+
+	/**
+	 * What the voice said goes to muaddib too, as a passive line from "voice": the voice model
+	 * answers by itself whatever it thinks it knows, and muaddib — which keeps her memory and
+	 * answers after it — must know what she was already told in its name, to stay silent,
+	 * correct it, or keep what it promised. A reply to a turn not yet sent waits for it, so it
+	 * lands behind her words and inside the run they start.
+	 */
+	private relayVoice(role: "user" | "assistant", text: string): void {
+		const now = Date.now();
+		if (role === "user") {
+			// gpt-live often hands a turn over before it reports hearing it
+			const alreadySent = now - this.lastPrompt.at < VOICE_HOLD_MS && wordOverlap(text, this.lastPrompt.text) >= 0.5;
+			if (!alreadySent) this.heardAt = now;
+			return;
+		}
+		// "Moment." / "Jasně, hned." tells muaddib nothing; "Není zač. Ahoj." does
+		if ((text.match(/[\p{L}\p{N}]+/gu) ?? []).length <= 2) return;
+		if (this.answers.some((a) => now - a.at < ANSWER_ECHO_MS && wordOverlap(text, a.text) >= 0.6)) return;
+		if (this.heardAt && now - this.heardAt < VOICE_HOLD_MS) {
+			this.heldSaid.push(text);
+			if (!this.heldTimer) {
+				this.heldTimer = setTimeout(() => this.releaseSaid(), this.heardAt + VOICE_HOLD_MS - now);
+				this.heldTimer.unref?.();
+			}
+			return;
+		}
+		this.sendSaid(text);
+	}
+
+	private releaseSaid(): void {
+		clearTimeout(this.heldTimer);
+		this.heldTimer = undefined;
+		for (const text of this.heldSaid.splice(0)) this.sendSaid(text);
+	}
+
+	private sendSaid(text: string): void {
+		const child = this.child;
+		if (!child || !this.ready) {
+			this.unsentSaid.push(text);
+			if (this.unsentSaid.length > 10) this.unsentSaid.shift();
+			return;
+		}
+		const msg = { type: "message", id: `v${++this.seq}`, server: this.opts.server, channel: this.opts.channel, nick: "voice", content: text, passive: true };
+		child.send(msg, (err) => {
+			if (err) this.emit("log", `muaddib: send failed: ${err.message}\n`);
+		});
 	}
 
 	voice(role: "user" | "assistant", text: string): void {
+		this.relayVoice(role, text);
 		const open = this.openVoice;
 		if (
 			role === "assistant" &&
@@ -292,6 +372,7 @@ export class MuaddibAgent extends EventEmitter implements ChatAgent {
 
 	stop(): Promise<void> {
 		this.closeVoice();
+		this.releaseSaid();
 		this.stopping = true;
 		clearTimeout(this.restartTimer);
 		this.restartTimer = undefined;

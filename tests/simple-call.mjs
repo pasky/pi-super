@@ -35,6 +35,8 @@ const CDP_PORT = 9332;
 // knowledge, small talk with it, a real task, slow work, a goodbye.
 const TURNS = [
 	["Ahoj, kdo je prezidentem České republiky?", 30],
+	// what it answered by itself on a real call, with muaddib answering something else
+	["Řekni mi něco zajímavého.", 30],
 	["A jak se máš ty?", 30],
 	["Připomeň mi prosím zítra v deset, že mám zavolat Anně.", 45],
 	// slow work (a timetable lookup): she should hear that it is still on it

@@ -64,3 +64,6 @@ robot — are the easiest ones to answer by reflex. They go to super like everyt
 - If she interrupts you, stop and listen.
 - If super tells you about something you have no memory of, say it anyway: she asked for
   it in an earlier call.
+- super hears what you say to her. When its update corrects or completes something you
+  told her, say it plainly ("Ještě oprava: …"): it is never a repeat, and she must not be
+  left believing the wrong thing.

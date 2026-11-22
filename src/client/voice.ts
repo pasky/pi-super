@@ -93,6 +93,12 @@ const HUSH_ERROR_WINDOW_MS = 1500;
 const MAX_QUEUED_UPDATES = 10;
 /** how long after a user turn ends the voice model has to hand it over itself */
 const FORWARD_GRACE_MS = 2500;
+/**
+ * A forwarded turn is one the voice is answering itself. Its reply goes to the brain right
+ * behind the turn (as what was already said), so the turn waits until the voice has finished
+ * the sentence — up to this long. The brain has no hurry here: she is being answered.
+ */
+const FORWARD_QUIET_MAX_MS = 20_000;
 /** the same words sent again this soon are a duplicate, whoever sent them */
 const DEDUPE_MS = 15_000;
 
@@ -731,6 +737,7 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 				assistantLine += item?.text ?? "";
 				if (assistantFlush) clearTimeout(assistantFlush);
 				assistantFlush = setTimeout(() => {
+					assistantFlush = undefined;
 					const text = assistantLine.trim();
 					assistantLine = "";
 					if (text) api.onTranscript?.("assistant", text);
@@ -772,16 +779,23 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 		const since = lastUserTurnAt;
 		lastUserTurnAt = Date.now();
 		const gen = generation;
-		setTimeout(() => {
+		const until = Date.now() + FORWARD_GRACE_MS + FORWARD_QUIET_MAX_MS;
+		const attempt = (): void => {
 			if (gen !== generation) return;
 			// A hand-off counts only if it carries her words: one has been seen to deliver a
 			// single stray letter ("j") for a whole sentence.
 			const carried = sent.some((s) => s.by === "voice" && s.at > since && wordOverlap(text, s.text) >= 0.5);
 			if (carried || duplicate(text)) return;
+			// still mid-sentence: its reply must reach the server before her turn does
+			if ((assistantFlush || assistantLine.trim()) && Date.now() < until) {
+				setTimeout(attempt, 300);
+				return;
+			}
 			remember(text, "us");
 			meta.send(text, "forwarded");
 			api.onForwarded?.(text);
-		}, FORWARD_GRACE_MS);
+		};
+		setTimeout(attempt, FORWARD_GRACE_MS);
 	}
 
 	/** Send one update as context on the delegation that is currently open. */
@@ -800,10 +814,13 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 		if (!delegationId || queuedUpdates.length === 0) return;
 		const held = queuedUpdates.splice(0, queuedUpdates.length);
 		for (const u of held) {
-			const mins = Math.round((Date.now() - u.at) / 60_000);
-			// The model would otherwise relay a ten-minute-old report as breaking news.
-			const age = mins >= 1 ? ` (from ${mins} minute${mins === 1 ? "" : "s"} ago)` : "";
-			appendToDelegation(`Earlier update from super${age}: ${u.text}`, u.channel);
+			// The model would otherwise relay it as the answer to whatever she just said.
+			const secs = Math.round((Date.now() - u.at) / 1000);
+			const age = secs >= 120 ? `${Math.round(secs / 60)} minutes` : `${secs} seconds`;
+			appendToDelegation(
+				`Earlier update from super, held for ${age} because it could not reach you; it answers something she said before, not her latest words, so introduce it as such: ${u.text}`,
+				u.channel,
+			);
 		}
 	}
 
