@@ -323,6 +323,12 @@ test("a simple instance shares nothing with the full one unless told to", () => 
 		assert.equal(mu.simpleProject, mu.muaddibHome);
 		assert.equal(mu.port, simple.port);
 		assert.throws(() => parseArgs(["--simple", "/p", "--muaddib", "/m"]), /alternatives/);
+		// a moved home keeps its identity when pinned: same cookies, state dir and tmux server
+		const moved = parseArgs(["--muaddib", "/var/lib/muaddib/grandma", "--simple-id", mu.simpleId]);
+		assert.match(mu.simpleId, /^[0-9a-f]{8}$/);
+		assert.deepEqual([moved.simpleId, moved.stateDir, moved.socketArgs], [mu.simpleId, mu.stateDir, mu.socketArgs]);
+		assert.throws(() => parseArgs(["--muaddib", "/m", "--simple-id", "a/b"]), /invalid --simple-id/);
+		assert.throws(() => parseArgs(["--simple-id", "abc"]), /needs --simple or --muaddib/);
 
 		const pinned = parseArgs(["--simple", "/p", "-p", "9001", "--state-dir", "/s", "-S", "/sock", "-s", "work"]);
 		assert.deepEqual([pinned.port, pinned.stateDir, pinned.socketArgs, pinned.baseSession], [9001, "/s", ["-S", "/sock"], "work"]);

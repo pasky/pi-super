@@ -3,7 +3,7 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import { extname, join, normalize } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { COOKIE_NAME, isAuthed, isSecureRequest, originAllowed, requestToken, scopeCookies, tokenEquals } from "./auth.js";
-import { type Config, simpleId, simpleSlug } from "./config.js";
+import { type Config, simpleSlug } from "./config.js";
 import { buildVocabulary, dictationInstructions } from "./dictation.js";
 import { readPeek } from "./files.js";
 import { type ChatAgent, type ChatItem, MetaAgent } from "./meta.js";
@@ -78,7 +78,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	const simple = cfg.simpleProject !== undefined;
 	/** the page this instance is: the full app, or simple mode's voice-only chat */
 	const entry = simple ? "simple.html" : "index.html";
-	if (cfg.simpleProject) scopeCookies(`_${simpleId(cfg.simpleProject)}`);
+	if (cfg.simpleProject && cfg.simpleId) scopeCookies(`_${cfg.simpleId}`);
 	const meta: ChatAgent = cfg.muaddibHome
 		? new MuaddibAgent({
 				home: cfg.muaddibHome,

@@ -28,6 +28,11 @@ export interface Config {
 	 */
 	simpleProject: string | undefined;
 	/**
+	 * Simple mode's identity: its cookie scope, default state dir and tmux server. A hash of
+	 * simpleProject unless pinned, which keeps paired devices signed in when the dir moves.
+	 */
+	simpleId: string | undefined;
+	/**
 	 * Simple mode with muaddib as the brain: its MUADDIB_HOME. Then simpleProject is the
 	 * same path (it names the instance) and there is no tmux at all.
 	 */
@@ -89,6 +94,9 @@ Options:
       --public-url <url>  Where the app is reached from outside, for printed links
       --lang <code>       Simple mode's language (en, cs): its screen, and what the voice
                           speaks until the user speaks something else (default: the phone's)
+      --simple-id <id>    Simple mode's identity (cookies, default state dir, tmux server);
+                          default: a hash of its dir. Pin the old one when the dir moves, or
+                          every paired device is signed out
   -h, --help              Show this help
 `;
 
@@ -110,6 +118,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		allowToken: false,
 		allowedOrigins: undefined,
 		simpleProject: undefined,
+		simpleId: process.env.PI_SUPER_SIMPLE_ID,
 		muaddibHome: undefined,
 		muaddibBin: process.env.PI_SUPER_MUADDIB_BIN ?? "muaddib",
 		publicUrl: process.env.PI_SUPER_PUBLIC_URL,
@@ -129,6 +138,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		stateDir: process.env.PI_SUPER_STATE_DIR !== undefined,
 		session: cfg.baseSession !== undefined,
 		socket: false,
+		simpleId: false,
 	};
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i]!;
@@ -225,6 +235,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
 			case "--lang":
 				cfg.lang = next();
 				break;
+			case "--simple-id":
+				cfg.simpleId = next();
+				explicit.simpleId = true;
+				break;
 			case "--public-url":
 				cfg.publicUrl = next();
 				break;
@@ -240,12 +254,14 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		}
 	}
 	if (origins.length > 0) cfg.allowedOrigins = origins;
+	if (explicit.simpleId && !cfg.simpleProject) throw new Error("--simple-id needs --simple or --muaddib");
 	if (cfg.simpleProject) {
 		// A simple instance normally runs *next to* the full one, so nothing it owns may
 		// default to the full one's: not the port, not the token (that is a shell), and not
 		// the tmux server its super is let loose on.
 		const slug = simpleSlug(cfg.simpleProject);
-		const id = simpleId(cfg.simpleProject);
+		if (cfg.simpleId !== undefined && !/^[\w-]+$/.test(cfg.simpleId)) throw new Error("invalid --simple-id");
+		const id = (cfg.simpleId ??= simpleId(cfg.simpleProject));
 		if (!explicit.port) cfg.port = 8723;
 		if (!explicit.stateDir) cfg.stateDir = join(cfg.stateDir, "simple", `${slug}-${id}`);
 		if (!explicit.socket) cfg.socketArgs = ["-L", `super-${slug}-${id}`];
