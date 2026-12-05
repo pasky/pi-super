@@ -12,6 +12,8 @@ import { foldWorktree, prettyPath, projectOf } from "../dist/server/projects.js"
 import { subagentExtensions } from "../dist/server/meta.js";
 import { SessionLocator, SessionView, screenLines, screenScore, sessionDirFor } from "../dist/server/pane-chat.js";
 import { directVoiceInstructions } from "../dist/server/server.js";
+import { compressedFile, negotiate } from "../dist/server/compress.js";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1189,4 +1191,33 @@ test("directVoiceInstructions names the project and carries the conversation's t
 	assert.doesNotMatch(text, /\{\{project\}\}/);
 	assert.match(text, /User: why is the drag broken\?\n\nAgent: Because the hit test/);
 	assert.doesNotMatch(directVoiceInstructions(metaDir, "x", []), /Where the conversation is/);
+});
+
+// --- compression ------------------------------------------------------------
+
+test("negotiate prefers brotli, honours q=0, falls back to identity", () => {
+	assert.equal(negotiate("gzip, deflate, br, zstd"), "br");
+	assert.equal(negotiate("gzip, br;q=0"), "gzip");
+	assert.equal(negotiate(["deflate", "gzip;q=0.5"]), "gzip");
+	assert.equal(negotiate("deflate"), "identity");
+	assert.equal(negotiate(undefined), "identity");
+});
+
+test("compressedFile round-trips, follows a rebuild, leaves tiny files alone", async () => {
+	const dir = tempDir("pi-super-compress-");
+	const file = join(dir, "index-abc.js");
+	const v1 = "const x = 1;\n".repeat(500);
+	writeFileSync(file, v1);
+	const br = await compressedFile(file, "br");
+	assert.equal(br.encoding, "br");
+	assert.ok(br.body.length < v1.length / 4);
+	assert.equal(brotliDecompressSync(br.body).toString(), v1);
+	assert.equal(gunzipSync((await compressedFile(file, "gzip")).body).toString(), v1);
+	// a rebuild rewrites the file: the cached copy must not outlive it
+	const v2 = "const y = 2;\n".repeat(500);
+	writeFileSync(file, v2);
+	utimesSync(file, new Date(), new Date(Date.now() + 5000));
+	assert.equal(brotliDecompressSync((await compressedFile(file, "br")).body).toString(), v2);
+	writeFileSync(join(dir, "m.json"), "{}");
+	assert.deepEqual(await compressedFile(join(dir, "m.json"), "br"), { body: Buffer.from("{}"), encoding: "identity" });
 });

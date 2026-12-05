@@ -3,6 +3,7 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import { extname, join, normalize } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { COOKIE_NAME, isAuthed, isSecureRequest, originAllowed, requestToken, scopeCookies, tokenEquals } from "./auth.js";
+import { compressBody, compressedFile, compressible, encodingHeaders, negotiate } from "./compress.js";
 import { type Config, simpleSlug } from "./config.js";
 import { buildVocabulary, dictationInstructions } from "./dictation.js";
 import { readPeek } from "./files.js";
@@ -346,7 +347,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			// are the gate, serve the (secret-free) app bundle so it can run the ceremony.
 			// Every API and WebSocket route stays shut.
 			if (passkeyRequired() && !url.pathname.startsWith("/api/")) {
-				serveStatic(res, url.pathname);
+				await serveStatic(req, res, url.pathname);
 				return;
 			}
 			res.writeHead(401, { "content-type": "text/plain; charset=utf-8" });
@@ -378,7 +379,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			await handleApi(req, res, url);
 			return;
 		}
-		serveStatic(res, url.pathname);
+		await serveStatic(req, res, url.pathname);
 	}
 
 	/**
@@ -630,8 +631,13 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				}
 				const lines = Number(url.searchParams.get("lines") ?? 2000);
 				const text = await tmux.capture(target, { lines: Math.min(Math.max(lines, 0), 50000) });
-				res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
-				res.end(text);
+				const out = await compressBody(req, text);
+				res.writeHead(200, {
+					"content-type": "text/plain; charset=utf-8",
+					"cache-control": "no-store",
+					...encodingHeaders(out.encoding, out.body.length),
+				});
+				res.end(out.body);
 				return;
 			}
 			case "GET /api/file": {
@@ -771,7 +777,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		}
 	}
 
-	function serveStatic(res: ServerResponse, pathname: string): void {
+	async function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
 		const rel = normalize(decodeURIComponent(pathname)).replace(/^(\.\.[/\\])+/, "");
 		let file = join(cfg.clientDir, rel);
 		if (!file.startsWith(cfg.clientDir)) {
@@ -788,13 +794,30 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			res.end("client build missing — run `npm run build`\n");
 			return;
 		}
+		const type = MIME[extname(file)] ?? "application/octet-stream";
+		// A page names its hashed bundles, which the next build deletes: never cache the page.
+		// The bundles themselves are content-addressed, so they can be kept for good. A short
+		// max-age without a validator meant re-downloading the whole bundle on every app open
+		// more than five minutes after the last one, which on a slow link is seconds of blank
+		// terminal. (A missing asset falls back to the page above, which is .html: no-store.)
+		const cache = file.endsWith(".html")
+			? "no-store"
+			: file.startsWith(join(cfg.clientDir, "assets") + "/")
+				? "max-age=31536000, immutable"
+				: "max-age=300";
+		if (!compressible(type)) {
+			res.writeHead(200, { "content-type": type, "cache-control": cache, ...SECURITY_HEADERS });
+			createReadStream(file).pipe(res);
+			return;
+		}
+		const out = await compressedFile(file, negotiate(req.headers["accept-encoding"]));
 		res.writeHead(200, {
-			"content-type": MIME[extname(file)] ?? "application/octet-stream",
-			// a page names its hashed bundles, which the next build deletes
-			"cache-control": file.endsWith(".html") ? "no-store" : "max-age=300",
+			"content-type": type,
+			"cache-control": cache,
+			...encodingHeaders(out.encoding, out.body.length),
 			...SECURITY_HEADERS,
 		});
-		createReadStream(file).pipe(res);
+		res.end(out.body);
 	}
 
 	// ---------------------------------------------------------------- websocket
