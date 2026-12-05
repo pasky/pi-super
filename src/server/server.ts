@@ -822,7 +822,19 @@ export function createServer(cfg: Config, token: string): SuperServer {
 
 	// ---------------------------------------------------------------- websocket
 
-	const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+	const wss = new WebSocketServer({
+		noServer: true,
+		maxPayload: 4 * 1024 * 1024,
+		// tmux 3.7 answers every end of a synchronized update (?2026l, which pi wraps around
+		// each render, spinner ticks included) with a full redraw of the pane, so a busy pi
+		// streams ~40 KB/s of terminal to every client and an idle one ~6 KB/s (its footer
+		// clock). Over a slow phone link that queued up without bound: seconds of lag that
+		// kept growing. With context takeover, consecutive redraws are mostly back-references
+		// to the previous one: measured 13× smaller, versus 2.6× per frame alone. Worth its
+		// ~300 KB of zlib state per socket; there are a handful. The other direction is
+		// keystrokes: no state kept for it.
+		perMessageDeflate: { serverNoContextTakeover: false, clientNoContextTakeover: true, threshold: 128 },
+	});
 
 	http.on("upgrade", (req, socket, head) => {
 		// Everything in here runs before authentication: a throw would kill the process.
