@@ -127,6 +127,25 @@ export class TermConnection {
 		}
 	}
 
+	/**
+	 * Make tmux forget what it believes the browser's screen holds and paint all of it again:
+	 * a SIGWINCH makes the tmux client report its size, and tmux answers any size report
+	 * (even an unchanged one) with tty_invalidate — attributes, modes, cursor and region
+	 * reset — plus a full redraw. The kernel only signals on a real size change, hence the
+	 * explicit kill. No window is resized, so the app in the pane does not re-render; the
+	 * report does make this client the window's "latest" one, which in claim mode it
+	 * already is, and an ignore-size client only sizes a window when it is alone there.
+	 */
+	redraw(): void {
+		const pid = this.proc?.pid;
+		if (!pid) return;
+		try {
+			process.kill(pid, "SIGWINCH");
+		} catch {
+			/* the client just exited; onExit reports that */
+		}
+	}
+
 	write(data: string | Buffer): void {
 		this.proc?.write(typeof data === "string" ? data : data.toString("utf8"));
 	}

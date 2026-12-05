@@ -381,13 +381,19 @@ function connect(): void {
 	// Ask for the remembered window up front: selecting it after the attach means the first
 	// paint is whatever window the desktop happens to sit on, which flashes past for a second.
 	const want = localStorage.getItem("lastWindow");
+	// ack=1: we report what we have parsed, and a server that sees us fall behind skips
+	// ahead and repaints us instead of queueing every frame we could not keep up with
 	const url =
-		`${proto}//${location.host}/ws?cols=${cols}&rows=${rows}&mode=${state.sizeMode}` +
+		`${proto}//${location.host}/ws?cols=${cols}&rows=${rows}&mode=${state.sizeMode}&ack=1` +
 		(want ? `&window=${encodeURIComponent(want)}` : "");
 	const ws = new WebSocket(url);
 	ws.binaryType = "arraybuffer";
 	state.ws = ws;
 	state.connectedAt = Date.now();
+	// Every parsed byte gets acked, batched: the server repaints only once all it sent is
+	// acked, so a tail held back here would leave the terminal frozen.
+	let parsed = 0;
+	let ackTimer: ReturnType<typeof setTimeout> | undefined;
 
 	ws.onopen = () => {
 		state.backoff = 500;
@@ -396,7 +402,14 @@ function connect(): void {
 	};
 	ws.onmessage = (ev) => {
 		if (typeof ev.data !== "string") {
-			term.write(new Uint8Array(ev.data as ArrayBuffer));
+			const bytes = new Uint8Array(ev.data as ArrayBuffer);
+			term.write(bytes, () => {
+				parsed += bytes.length;
+				ackTimer ??= setTimeout(() => {
+					ackTimer = undefined;
+					if (state.ws === ws) send({ t: "ack", n: parsed });
+				}, 100);
+			});
 			return;
 		}
 		const msg = JSON.parse(ev.data) as Record<string, unknown>;

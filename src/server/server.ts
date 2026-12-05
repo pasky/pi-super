@@ -32,6 +32,17 @@ const MIME: Record<string, string> = {
 
 const WINDOW_POLL_MS = 1000;
 const MAX_WS_BUFFER = 2 * 1024 * 1024;
+/**
+ * How far behind a browser that acks may fall before we stop sending and later repaint it
+ * from scratch: the oldest output it has not yet parsed may be this old, and there may be
+ * this much of it. The age alone reacts too late — a busy pi pushes tens of KB in that
+ * second, which is many more seconds on a slow link. The byte count is uncompressed, so on
+ * the wire it is usually far less (consecutive redraws compress ~13×). bufferedAmount is no
+ * help: behind `tailscale serve` the socket drains into the proxy at once and the backlog
+ * piles up out of our sight.
+ */
+const LAG_MS = 1000;
+const LAG_BYTES = 32 * 1024;
 
 /** Prefer reported foreground activity; one open client is an unambiguous fallback. */
 export function chooseActiveMetaClient<T extends { readyState: number }>(
@@ -893,14 +904,42 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			return;
 		}
 
+		/**
+		 * Skip, don't queue. A client that acks what it has parsed (ack=1) never falls more than
+		 * LAG_MS / LAG_BYTES behind: past that, output is dropped instead of sent, and once the client has
+		 * caught up it is repainted from scratch (TermConnection.redraw) — straight to the
+		 * present, whatever it missed. This is tmux's own answer to a terminal that cannot keep
+		 * up (tty_block_maybe); tmux just cannot see a slow phone, since we read the pty eagerly.
+		 * Pausing the pty instead was tried: the kernel buffer then replays seconds-old frames.
+		 */
+		const flow = {
+			on: url.searchParams.get("ack") === "1",
+			sent: 0,
+			/** byte offset each send ends at, and when: the oldest unacked one is the lag */
+			inflight: [] as Array<{ end: number; at: number }>,
+			acked: 0,
+			skipping: false,
+		};
 		const term = new TermConnection(tmux, {
 			base,
 			statusLine: cfg.statusLine,
 			socketArgs: cfg.socketArgs,
 			onData: (chunk) => {
-				// Backpressure: a phone on a bad link must not make us buffer a noisy pane
-				// without bound. tmux will redraw, so dropping frames is safe.
 				if (ws.readyState !== WebSocket.OPEN) return;
+				if (flow.on) {
+					const now = Date.now();
+					const tooOld = now - (flow.inflight[0]?.at ?? now) > LAG_MS;
+					if (!flow.skipping && (tooOld || flow.sent - flow.acked + chunk.length > LAG_BYTES)) {
+						flow.skipping = true;
+					}
+					if (flow.skipping) return;
+					ws.send(chunk, { binary: true });
+					flow.sent += chunk.length;
+					flow.inflight.push({ end: flow.sent, at: now });
+					return;
+				}
+				// Without acks: never buffer a noisy pane without bound. This drop can cut an
+				// escape sequence in half and nothing repaints after it; only ack=1 is safe.
 				if (ws.bufferedAmount > MAX_WS_BUFFER) return;
 				ws.send(chunk, { binary: true });
 			},
@@ -987,6 +1026,25 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				try {
 					msg = JSON.parse(String(data)) as Record<string, unknown>;
 				} catch {
+					return;
+				}
+				if (msg.t === "ack") {
+					const n = Number(msg.n);
+					if (!Number.isFinite(n)) return;
+					flow.acked = Math.min(Math.max(flow.acked, n), flow.sent);
+					while (flow.inflight.length && flow.inflight[0]!.end <= flow.acked) flow.inflight.shift();
+					// Repaint only once everything sent has been parsed: the CAN then lands on a
+					// parser that has seen the whole cut-off tail and drops it back to ground state
+					// (it aborts any escape sequence, OSC strings included), and the repaint after
+					// it starts on a clean slate.
+					if (flow.skipping && flow.inflight.length === 0) {
+						flow.skipping = false;
+						const can = Buffer.from("\x18");
+						ws.send(can, { binary: true });
+						flow.sent += can.length;
+						flow.inflight.push({ end: flow.sent, at: Date.now() });
+						term.redraw();
+					}
 					return;
 				}
 				try {
