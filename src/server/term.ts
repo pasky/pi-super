@@ -104,7 +104,8 @@ export class TermConnection {
 		});
 		this.proc = proc;
 		proc.onData((d) => {
-			if (!this.disposed) this.opts.onData(Buffer.from(d, "utf8"));
+			// a replaced client's last words (setSizeMode) must not land after the new one's paint
+			if (this.proc === proc && !this.disposed) this.opts.onData(Buffer.from(d, "utf8"));
 		});
 		proc.onExit((e) => {
 			if (this.proc === proc && !this.disposed) this.opts.onExit({ exitCode: e.exitCode, signal: e.signal });
@@ -132,9 +133,11 @@ export class TermConnection {
 	 * a SIGWINCH makes the tmux client report its size, and tmux answers any size report
 	 * (even an unchanged one) with tty_invalidate — attributes, modes, cursor and region
 	 * reset — plus a full redraw. The kernel only signals on a real size change, hence the
-	 * explicit kill. No window is resized, so the app in the pane does not re-render; the
-	 * report does make this client the window's "latest" one, which in claim mode it
-	 * already is, and an ignore-size client only sizes a window when it is alone there.
+	 * explicit kill. Normally no window changes size, so the app in the pane does not
+	 * re-render. But the report makes this client the window's "latest": in claim mode, if
+	 * the desktop has typed into the same window since, the window snaps back to the
+	 * phone's size, as it would on the phone's next keypress anyway. (An ignore-size client
+	 * only sizes a window when it is alone there.)
 	 */
 	redraw(): void {
 		const pid = this.proc?.pid;

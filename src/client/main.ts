@@ -391,11 +391,22 @@ function connect(): void {
 	state.ws = ws;
 	state.connectedAt = Date.now();
 	// Every parsed byte gets acked, batched: the server repaints only once all it sent is
-	// acked, so a tail held back here would leave the terminal frozen.
+	// acked, so a tail held back here would leave the terminal frozen. Only once hello says
+	// the server understands acks; an older one would answer each with an error.
 	let parsed = 0;
+	let acking = false;
 	let ackTimer: ReturnType<typeof setTimeout> | undefined;
+	const scheduleAck = () => {
+		ackTimer ??= setTimeout(() => {
+			ackTimer = undefined;
+			if (acking && state.ws === ws) send({ t: "ack", n: parsed });
+		}, 100);
+	};
 
 	ws.onopen = () => {
+		// The previous socket may have died mid escape sequence; the new attach paints the
+		// whole screen, but onto a parser that must be in ground state (see TERMINAL_RESET).
+		term.write("\x18\x1b[!p\x1b]8;;\x1b\\");
 		state.backoff = 500;
 		status(state.wasDown ? "reconnected" : "connected", 1200);
 		state.wasDown = false;
@@ -405,10 +416,7 @@ function connect(): void {
 			const bytes = new Uint8Array(ev.data as ArrayBuffer);
 			term.write(bytes, () => {
 				parsed += bytes.length;
-				ackTimer ??= setTimeout(() => {
-					ackTimer = undefined;
-					if (state.ws === ws) send({ t: "ack", n: parsed });
-				}, 100);
+				if (acking) scheduleAck();
 			});
 			return;
 		}
@@ -421,6 +429,11 @@ function connect(): void {
 				break;
 			case "hello":
 				maybeReload(msg.build);
+				// (the mode-switch hello carries no ack field: it leaves acking as it was)
+				if (msg.ack === true && !acking) {
+					acking = true;
+					scheduleAck();
+				}
 				state.restorePending = true;
 				state.session = String(msg.session ?? "");
 				if (msg.base) state.base = String(msg.base);

@@ -43,6 +43,19 @@ const MAX_WS_BUFFER = 2 * 1024 * 1024;
  */
 const LAG_MS = 1000;
 const LAG_BYTES = 32 * 1024;
+const GRACE_MS = 500;
+/** end of a synchronized update */
+const ESU = "\x1b[?2026l";
+/**
+ * What the browser gets before the repaint that follows skipped output. tmux's repaint
+ * (tty_invalidate) resets attributes, modes, cursor and region as tmux knows them, but not
+ * what the dropped bytes may have left behind in the terminal itself: CAN aborts a cut-off
+ * escape sequence or OSC string (xterm's parser goes to ground from any state), DECSTR
+ * resets charsets (a lost `ESC ( B` would leave line-drawing glyphs), SGR, insert and origin
+ * mode, and the empty OSC 8 closes a hyperlink whose closer was dropped (it survives SGR 0,
+ * so every redrawn cell would link to it).
+ */
+const TERMINAL_RESET = Buffer.from("\x18\x1b[!p\x1b]8;;\x1b\\");
 
 /** Prefer reported foreground activity; one open client is an unambiguous fallback. */
 export function chooseActiveMetaClient<T extends { readyState: number }>(
@@ -844,7 +857,9 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		// to the previous one: measured 13× smaller, versus 2.6× per frame alone. Worth its
 		// ~300 KB of zlib state per socket; there are a handful. The other direction is
 		// keystrokes: no state kept for it.
-		perMessageDeflate: { serverNoContextTakeover: false, clientNoContextTakeover: true, threshold: 128 },
+		// (serverNoContextTakeover is left at its default: setting it to false would refuse a
+		// client that asks for no takeover outright, instead of just compressing less.)
+		perMessageDeflate: { clientNoContextTakeover: true },
 	});
 
 	http.on("upgrade", (req, socket, head) => {
@@ -919,6 +934,19 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			inflight: [] as Array<{ end: number; at: number }>,
 			acked: 0,
 			skipping: false,
+			/**
+			 * After a repaint is asked for, output is sent regardless: it must arrive whole,
+			 * however big, or the next recovery would be cut short the same way, forever. tmux
+			 * wraps the repaint in a synchronized update, so the grace ends with the first
+			 * end-of-update after at least a screenful of output (the app's own frames after
+			 * it are skipped as usual), or after GRACE_MS. Not "when the output pauses": tmux
+			 * throttles a big repaint into the pty itself (tty_block_maybe), with gaps in it;
+			 * nor at a byte count, which cut a big repaint short at the same row every time.
+			 */
+			grace: false,
+			redrawAt: 0,
+			redrawSent: 0,
+			tail: "",
 		};
 		const term = new TermConnection(tmux, {
 			base,
@@ -928,11 +956,25 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				if (ws.readyState !== WebSocket.OPEN) return;
 				if (flow.on) {
 					const now = Date.now();
-					const tooOld = now - (flow.inflight[0]?.at ?? now) > LAG_MS;
-					if (!flow.skipping && (tooOld || flow.sent - flow.acked + chunk.length > LAG_BYTES)) {
-						flow.skipping = true;
+					// this chunk is still sent under the grace that it ends
+					const grace = flow.grace;
+					if (flow.grace) {
+						const { cols, rows } = term.geometry;
+						const text = flow.tail + chunk.toString("latin1");
+						flow.tail = text.slice(-ESU.length);
+						if (now - flow.redrawAt > GRACE_MS || (flow.sent + chunk.length - flow.redrawSent >= cols * rows && text.includes(ESU))) {
+							flow.grace = false;
+						}
 					}
+					// Nothing outstanding means no ack is coming to end a skip: send, whatever the size.
+					const behind =
+						flow.inflight.length > 0 &&
+						!grace &&
+						(now - flow.inflight[0]!.at > LAG_MS || flow.sent - flow.acked + chunk.length > LAG_BYTES);
+					if (behind) flow.skipping = true;
 					if (flow.skipping) return;
+					// the transport cap still holds, whatever the client claims to have parsed
+					if (ws.bufferedAmount > MAX_WS_BUFFER) return;
 					ws.send(chunk, { binary: true });
 					flow.sent += chunk.length;
 					flow.inflight.push({ end: flow.sent, at: now });
@@ -988,6 +1030,9 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			mode: term.mode,
 			build: clientBuild(),
 			stale: serverStale(),
+			// acks are only sent once this says they are understood: an older server would
+			// answer each one with an "unknown message" error
+			ack: flow.on,
 			...term.geometry,
 		});
 
@@ -1028,20 +1073,22 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				} catch {
 					return;
 				}
-				if (msg.t === "ack") {
-					const n = Number(msg.n);
-					if (!Number.isFinite(n)) return;
-					flow.acked = Math.min(Math.max(flow.acked, n), flow.sent);
+				if (msg !== null && typeof msg === "object" && msg.t === "ack") {
+					// only what we actually sent can have been parsed
+					const n = msg.n;
+					if (!flow.on || typeof n !== "number" || !Number.isSafeInteger(n) || n < flow.acked || n > flow.sent) return;
+					flow.acked = n;
 					while (flow.inflight.length && flow.inflight[0]!.end <= flow.acked) flow.inflight.shift();
-					// Repaint only once everything sent has been parsed: the CAN then lands on a
-					// parser that has seen the whole cut-off tail and drops it back to ground state
-					// (it aborts any escape sequence, OSC strings included), and the repaint after
-					// it starts on a clean slate.
+					// Repaint only once everything sent has been parsed, so the reset lands after the
+					// whole cut-off tail rather than in the middle of it.
 					if (flow.skipping && flow.inflight.length === 0) {
 						flow.skipping = false;
-						const can = Buffer.from("\x18");
-						ws.send(can, { binary: true });
-						flow.sent += can.length;
+						flow.grace = true;
+						flow.redrawAt = Date.now();
+						flow.redrawSent = flow.sent;
+						flow.tail = "";
+						ws.send(TERMINAL_RESET, { binary: true });
+						flow.sent += TERMINAL_RESET.length;
 						flow.inflight.push({ end: flow.sent, at: Date.now() });
 						term.redraw();
 					}

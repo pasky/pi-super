@@ -40,6 +40,10 @@ explicitly that the server was restarted.
   the screenshots, not just the PASS lines.
 - `node tests/direct-chat.mjs` — direct mode (talking to one pi in a window) end to end:
   a fake pi TUI on a throwaway tmux, real server, the chat socket switched to it.
+- `node tests/slow-link.mjs` — the terminal over a throttled link (100 kbit/s, 250 ms):
+  a pi-like ?2026 redraw storm must stay near the present and, once quiet, the browser's
+  screen must equal tmux's. Run it after touching the terminal stream (flow control,
+  compression, the term socket).
 - `node tests/smoke.mjs <url> <token>` — e2e against a live tmux; needs a throwaway session
   (it types into panes and kills windows). Extract the token with
   `grep -oP 'token=\K\S+'`, or start the server with `--auth token`.

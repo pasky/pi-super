@@ -44,28 +44,33 @@ const MIN_BYTES = 1024;
  * (a rebuild rewrites the files). The promise is cached so a burst of requests right after a
  * build compresses once.
  */
-const staticCache = new Map<string, { mtimeMs: number; ready: Promise<{ raw: Buffer; br: Buffer; gzip: Buffer }> }>();
+const staticCache = new Map<string, { version: string; ready: Promise<{ br: Buffer; gzip: Buffer }> }>();
+/** a few builds' worth; each build's bundles have new names, the old ones would pile up */
+const MAX_CACHED = 64;
 
 export async function compressedFile(file: string, wanted: Encoding): Promise<{ body: Buffer; encoding: Encoding }> {
-	const { mtimeMs } = await stat(file);
+	const st = await stat(file);
+	// nothing to wait for: a client that takes no coding gets the file as it is
+	if (wanted === "identity" || st.size < MIN_BYTES) return { body: await readFile(file), encoding: "identity" };
+	const version = `${st.mtimeMs}:${st.size}:${st.ino}`;
 	let entry = staticCache.get(file);
-	if (!entry || entry.mtimeMs !== mtimeMs) {
+	if (!entry || entry.version !== version) {
+		if (staticCache.size >= MAX_CACHED) staticCache.clear();
 		const ready = (async () => {
 			const raw = await readFile(file);
 			const [b, g] = await Promise.all([
 				brotli(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }),
 				gz(raw, { level: 9 }),
 			]);
-			return { raw, br: b, gzip: g };
+			return { br: b, gzip: g };
 		})();
-		entry = { mtimeMs, ready };
+		entry = { version, ready };
 		staticCache.set(file, entry);
 		// a failed read must not stick: the next request tries again
 		ready.catch(() => staticCache.get(file) === entry && staticCache.delete(file));
 	}
 	const c = await entry.ready;
-	const encoding = c.raw.length < MIN_BYTES ? "identity" : wanted;
-	return { body: encoding === "br" ? c.br : encoding === "gzip" ? c.gzip : c.raw, encoding };
+	return { body: wanted === "br" ? c.br : c.gzip, encoding: wanted };
 }
 
 /**
