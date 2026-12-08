@@ -101,6 +101,13 @@ const FORWARD_GRACE_MS = 2500;
 const FORWARD_QUIET_MAX_MS = 20_000;
 /** the same words sent again this soon are a duplicate, whoever sent them */
 const DEDUPE_MS = 15_000;
+/**
+ * Multi-turn user answers (where gpt-live backchannels "mm-hmm" between pauses) are held
+ * and prepended when delegation finally opens. Gaps longer than this start a fresh thought.
+ */
+const PENDING_TURN_GAP_MS = 60_000;
+/** total age cap for buffered user turns so stale chatter never leaks into a later request */
+const PENDING_TURN_MAX_AGE_MS = 180_000;
 
 /** share of `a`'s words that also occur in `b` (case and punctuation blind) */
 export function wordOverlap(a: string, b: string): number {
@@ -108,6 +115,57 @@ export function wordOverlap(a: string, b: string): number {
 	const wa = words(a);
 	const wb = new Set(words(b));
 	return wa.length ? wa.filter((w) => wb.has(w)).length / wa.length : 0;
+}
+
+/**
+ * Holds user `turn.done` chunks that were not delegated yet (e.g. gpt-live backchanneling
+ * "mm-hmm" mid-answer) and prepends them when a delegation finally arrives.
+ */
+export class TurnBuffer {
+	private turns: Array<{ text: string; at: number }> = [];
+	constructor(
+		private readonly gapMs = PENDING_TURN_GAP_MS,
+		private readonly maxAgeMs = PENDING_TURN_MAX_AGE_MS,
+	) {}
+
+	private prune(now: number): void {
+		const last = this.turns[this.turns.length - 1];
+		if (last && now - last.at > this.gapMs) {
+			this.turns.length = 0;
+			return;
+		}
+		while (this.turns.length > 0 && now - (this.turns[0]?.at ?? 0) > this.maxAgeMs) {
+			this.turns.shift();
+		}
+	}
+
+	push(text: string, now = Date.now()): void {
+		const trimmed = text.trim();
+		if (!trimmed || !/[\p{L}\p{N}]/u.test(trimmed)) return;
+		this.prune(now);
+		this.turns.push({ text: trimmed, at: now });
+	}
+
+	/** Drain buffered turns and prepend any pieces not already covered by `delegatedText`. */
+	consumeForDelegation(delegatedText: string, now = Date.now()): string {
+		const delegated = delegatedText.trim();
+		this.prune(now);
+		const held = this.turns.splice(0, this.turns.length);
+		if (!delegated) return "";
+		const carry = held.filter((t) => wordOverlap(t.text, delegated) < 0.8).map((t) => t.text);
+		if (carry.length === 0) return delegated;
+		return [...carry, delegated].join(" ").replace(/\s+([,.!?])/g, "$1");
+	}
+
+	/** Drop everything up to and including a turn that was forwarded directly. */
+	dropThrough(text: string): void {
+		const idx = this.turns.findIndex((t) => wordOverlap(t.text, text) >= 0.8 && wordOverlap(text, t.text) >= 0.8);
+		if (idx >= 0) this.turns.splice(0, idx + 1);
+	}
+
+	clear(): void {
+		this.turns.length = 0;
+	}
 }
 
 export interface VoiceOptions {
@@ -197,6 +255,8 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 	let lastUserTurnAt = 0;
 	/** what reached the meta agent lately and how: hand-offs, and turns we forwarded ourselves */
 	const sent: Array<{ text: string; at: number; by: "voice" | "us" }> = [];
+	/** user turns heard while gpt-live was only backchanneling, waiting for the delegation */
+	const pendingTurns = new TurnBuffer();
 	/** sends the same words twice within DEDUPE_MS, whoever sent them first? */
 	const duplicate = (text: string): boolean =>
 		sent.some((s) => Date.now() - s.at < DEDUPE_MS && wordOverlap(text, s.text) >= 0.8 && wordOverlap(s.text, text) >= 0.8);
@@ -616,6 +676,7 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 		}
 		// a redial is a new realtime session, so the old delegation handle is void
 		delegationId = undefined;
+		pendingTurns.clear();
 	}
 
 	function stop(opts?: { clearError?: boolean }): void {
@@ -681,17 +742,21 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 			// --- codex delegation contract -------------------------------------
 			case "delegation.created": {
 				const item = ev.item as { id?: string; content?: Array<{ text?: string }> } | undefined;
-				const text = (item?.content ?? [])
+				const raw = (item?.content ?? [])
 					.map((c) => c.text ?? "")
 					.join(" ")
 					.trim();
 				delegationId = item?.id;
 				flushQueued();
+				// Prepend earlier user chunks from the same answer if gpt-live only backchanneled
+				// through them and attached just the final tail to the delegation.
+				const text = raw ? pendingTurns.consumeForDelegation(raw) : "";
 				// no onTranscript here: turn.done already reported what the user said, and the
 				// delegated text is a paraphrase of it. gpt-live sometimes hands the same turn
 				// over twice, or late, after we already forwarded it.
-				if (text && !duplicate(text)) meta.send(text, "voice");
+				if (text && !duplicate(text) && !duplicate(raw)) meta.send(text, "voice");
 				if (text) remember(text, "voice");
+				if (raw && raw !== text) remember(raw, "voice");
 				break;
 			}
 			// --- standard realtime function calling ----------------------------
@@ -729,7 +794,13 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 				const text = turn?.transcript?.trim();
 				if (!text || turn?.role !== "user") break;
 				api.onTranscript?.("user", text);
-				if (options.forwardEveryTurn && api.config?.delegation === "codex") forwardUnlessDelegated(text);
+				if (api.config?.delegation === "codex") {
+					// gpt-live often opens delegation.created a beat before turn.done arrives;
+					// only buffer chunks that have not already been delivered to the agent.
+					const alreadySent = sent.some((s) => Date.now() - s.at < DEDUPE_MS && wordOverlap(text, s.text) >= 0.8);
+					if (!alreadySent) pendingTurns.push(text);
+					if (options.forwardEveryTurn) forwardUnlessDelegated(text);
+				}
 				break;
 			}
 			case "output_transcript.added": {
@@ -791,6 +862,7 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 				setTimeout(attempt, 300);
 				return;
 			}
+			pendingTurns.dropThrough(text);
 			remember(text, "us");
 			meta.send(text, "forwarded");
 			api.onForwarded?.(text);
