@@ -51,6 +51,7 @@
     "prepublishOnly": "npm run build && npm test"
   },
   "dependencies": {
+    "@evenrealities/pretext": "^0.1.4",
     "@simplewebauthn/browser": "^13.3.0",
     "@simplewebauthn/server": "^13.3.2",
     "node-pty": "^1.0.0",

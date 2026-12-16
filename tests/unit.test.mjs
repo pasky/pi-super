@@ -1500,6 +1500,140 @@ setInterval(() => {}, 1000);
 	}
 });
 
+// --- Even Dashboard widget -------------------------------------------------
+
+test("widget: working and done agents by name, idle ones only counted, every container in budget", async () => {
+	const { summarize, widgetData, roughMeasure, loadMeasure } = await import("../dist/server/widget.js");
+	const now = 1_800_000_000;
+	const win = (over) => ({ name: "pi", paneCmd: "pi", paneCwd: "/home/u/proj", paneTitle: "", agentState: "", agentSince: 0, ...over });
+	const windows = [
+		win({ paneTitle: "π - Tests green, PR open - muaddib", agentState: "done", agentSince: now - 600 }),
+		win({ name: "agent-fix-auth", paneCmd: "bash", paneTitle: "π - repo-agent-worktree-0001", agentState: "working", agentSince: now - 120 }),
+		win({ paneTitle: "π - Asked which API key to use - money", agentState: "done", agentSince: now - 30 }),
+		win({ name: "notes", paneTitle: "u@host: /home/u/notes", agentState: "working", agentSince: now - 5 }),
+		win({ paneTitle: "π - Old news - pasky", agentState: "idle", agentSince: now - 86400 }),
+		win({ paneTitle: "π - japan", agentState: "idle" }),
+		win({ name: "mutt", paneCmd: "mutt", paneTitle: "u@host: /home/u" }),
+	];
+	const s = summarize(windows);
+	assert.deepEqual(
+		s.done.map((a) => [a.name, a.what]),
+		[
+			["money", "Asked which API key to use"],
+			["muaddib", "Tests green, PR open"],
+		],
+		"newest first; a pi named by its title's dir",
+	);
+	assert.deepEqual(
+		s.working.map((a) => [a.name, a.what]),
+		[
+			["notes", ""],
+			["fix-auth", ""],
+		],
+		"a side agent by its branch; neither a bare dir title nor a shell title says what",
+	);
+	assert.equal(s.idle, 2, "idle pis are counted, a window without a pi is not");
+
+	const d = widgetData(s, now);
+	assert.deepEqual(Object.keys(d), ["card_top", "card_bottom", "exp_top", "exp_bottom"]);
+	// a second line carries on indented when the card has room for it
+	const card = `${d.card_top}\n${d.card_bottom}`.replace(/\n {2}/g, " ");
+	assert.match(card, /^★ money 30s: Asked which API key to use\n/);
+	assert.match(card, /★ muaddib 10m: Tests green, PR open/);
+	assert.match(card, /● notes 5s/);
+	assert.match(card, /○ 2 idle/);
+	assert.doesNotMatch(card, /pasky|japan|mutt/, "idle windows are not listed");
+	assert.match(d.exp_top, /^★ 2 waiting {3}● 2 working {3}○ 2 idle\n/);
+
+	// a crowd with long titles in a multibyte script: the containers' 5 lines and 512 bytes hold,
+	// every line fits the view's width, and the done agents still reach the card
+	const crowd = [];
+	for (let i = 0; i < 30; i++) {
+		crowd.push(
+			win({
+				name: `agent-${"ž".repeat(20)}${i}`,
+				paneTitle: `π - ${"Příliš žluťoučký kůň úpěl ďábelské ódy ".repeat(4)} - dir`,
+				agentState: i % 3 ? "working" : "done",
+				agentSince: now - i * 60,
+			}),
+		);
+	}
+	for (const measure of [roughMeasure, await loadMeasure()]) {
+		const big = widgetData(summarize(crowd), now, measure);
+		for (const [field, text] of Object.entries(big)) {
+			assert.ok(Buffer.byteLength(text) <= 512, `${field}: ${Buffer.byteLength(text)} bytes`);
+			const lines = text.split("\n");
+			assert.ok(lines.length <= 5, `${field}: ${lines.length} lines`);
+			const px = field.startsWith("card") ? 336 : 560;
+			for (const line of lines) assert.ok(measure(line) <= px, `${field}: "${line}" is ${measure(line)} px`);
+		}
+		const cardLines = `${big.card_top}\n${big.card_bottom}`.split("\n");
+		assert.ok(cardLines.filter((l) => l.startsWith("★")).length >= 2, "done agents keep their place among many working ones");
+		assert.match(cardLines.at(-1), /^\+\d+★ \+\d+●$/, "the card says how many did not fit");
+		assert.match(big.exp_bottom, /… and \d+ more$/);
+	}
+
+	const quiet = widgetData(summarize([win({ agentState: "idle" })]), now);
+	assert.equal(quiet.card_top, "Nothing working or waiting.\n○ 1 idle");
+});
+
+test("widget endpoint: the glasses token in the POST body, and nothing else, opens it", async () => {
+	const dir = tempDir("pi-super-widget-");
+	const shim = join(dir, "pi");
+	writeFileSync(shim, `#!/bin/sh\nexec ${process.execPath} -e "setInterval(() => {}, 1000)"\n`, { mode: 0o755 });
+	const { createServer } = await import("../dist/server/server.js");
+	const { ensureGlassesToken, removeGlassesToken } = await import("../dist/server/glasses.js");
+	const cfg = {
+		...parseArgs(["--state-dir", join(dir, "state"), "--auth", "passkey"]),
+		// a tmux server that does not exist: no sessions, and nobody's real windows
+		socketArgs: ["-L", `pi-super-widget-test-${process.pid}`],
+		clientDir: dir,
+		metaDir: join(import.meta.dirname, "..", "src", "meta"),
+		piBin: shim,
+	};
+	mkdirSync(cfg.stateDir, { recursive: true });
+	const appToken = "x".repeat(43);
+	const server = createServer(cfg, appToken);
+	await new Promise((resolve) => server.http.listen(0, "127.0.0.1", resolve));
+	const base = `http://127.0.0.1:${server.http.address().port}`;
+	const widget = (body, init = {}) =>
+		fetch(`${base}/api/glasses/widget`, {
+			method: "POST",
+			headers: { "content-type": "application/json", accept: "application/json" },
+			body: typeof body === "string" ? body : JSON.stringify(body),
+			...init,
+		});
+	try {
+		assert.equal((await widget({ token: appToken })).status, 404, "closed until --glasses");
+		const token = ensureGlassesToken(cfg.stateDir);
+		const res = await widget({ token });
+		assert.equal(res.status, 200);
+		assert.equal(res.headers.get("cache-control"), "no-store");
+		assert.deepEqual(await res.json(), {
+			card_top: "Nothing working or waiting.",
+			card_bottom: "",
+			exp_top: "★ 0 waiting   ● 0 working",
+			exp_bottom: "",
+		});
+		assert.equal((await widget({ token: appToken })).status, 401, "the app token is not the glasses token");
+		assert.equal((await widget({})).status, 401);
+		assert.equal((await widget("{nope")).status, 400);
+		// a body is a token, not an upload: refused, the connection cut short
+		const huge = await widget({ token: "z".repeat(5000) }).then((r) => r.status, () => "reset");
+		assert.ok(huge === 400 || huge === "reset", String(huge));
+		assert.equal((await fetch(`${base}/api/glasses/widget?token=${token}`)).status, 401, "never from the URL");
+		assert.equal((await widget({ token }, { method: "PUT" })).status, 401, "only the widget route reads a token from the body");
+		assert.equal((await fetch(`${base}/api/state`, { headers: { authorization: `Bearer ${token}` } })).status, 401);
+		// guessing is throttled like on the rest of the glasses door
+		for (let i = 0; i < 10; i++) await widget({ token: "y".repeat(64) });
+		assert.equal((await widget({ token })).status, 429);
+		removeGlassesToken(cfg.stateDir);
+		assert.equal((await widget({ token })).status, 404, "--glasses-off reaches a running server");
+	} finally {
+		await server.close();
+	}
+});
+
 test("replies to the restart nudge are marked internal, live and rehydrated; the user's are not", async () => {
 	const dir = tempDir("pi-super-nudge-");
 	const sessions = join(dir, "sessions");

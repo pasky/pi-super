@@ -110,10 +110,81 @@ about a second to open, most likely the SDP round trip to OpenAI and the ICE con
 - The network whitelist in `app.json` and the loader's default server name only
   `machine.taila84aa1.ts.net`. Another server needs a rebuilt package.
 - Long replies show only their end; there is no paging yet (OcuClaw-style pacing).
-- No window list, no pushes, no wake word: v1 is the call and the conversation.
+- No window list inside the plugin, no pushes, no wake word: the plugin is the call and the
+  conversation; the [Dashboard widget](#the-dashboard-widget) is the glanceable agent list.
 - With a placeholder icon, it stays a private beta.
 
-**Releasing a new loader** (only for `shell/` or `app.json` changes; the app itself ships with
+### The Dashboard widget
+
+Since 0.3.0 the package also carries an Even Hub **widget** (`glasses/shell/widget/`): a
+Dashboard card saying which pi agents are working and which are waiting for you, without
+opening anything. It needs Even app 2.5.0+.
+
+**What it shows.**
+- **Card** (352×288, ten lines):
+  - `★ name age: what` for each agent that is **done**, newest first;
+  - `● name age: what` for each one **working**;
+  - a last line with `○ N idle`, and `+N★ +N●` for what did not fit.
+  Done agents come first and get at least half the room, so one or two of them always show.
+  When lines are left over, an agent's line carries on to a second, indented line.
+- **Expanded** (576×288): a header `★ N waiting   ● N working   ○ N idle`, then the same
+  list with more of each line, and `… and N more` when it does not all fit.
+- **Names and what.** The *name* is the tmux window name, minus a side agent's `agent-`
+  prefix. A window called just `pi` or after its shell is named after the directory in pi's
+  title, or else its cwd. The *what* is the session summary from pi's pane title
+  (`π - <summary> - <dir>`), the same one the app's drawer shows. The *age* is the time
+  since the state last changed.
+- Lines are cut to the glasses font's real widths with Even's `@evenrealities/pretext`,
+  so none wraps. Only glyphs in the font are used (`✓` is not in it).
+
+**The state rule.** The widget invents no state. It reads the `@agent_state` / `@agent_since`
+window options that `~/.pi/agent/extensions/tmux-agent-state.ts` publishes, the same ones
+behind the drawer's badges and `tmux-switch`:
+- `working`: a turn is running.
+- `done`: the pi finished its turn (including a turn that ended with a question) and nobody
+  has visited the window since. The `tmux-agent-seen` session-window-changed hook turns it
+  into `idle` on a visit, from the desktop or from pi-super. A done agent stays listed
+  however old it is, because it is still waiting for you.
+- `idle`: only counted.
+- A window with no published state (a shell, mutt, a pi without the extension) is left out.
+
+All real tmux sessions are read (pi-super's own mirror sessions are skipped), each window
+once, like super's `tmux_windows`. Super itself is not listed.
+
+**Server side.** `POST /api/glasses/widget` is on the glasses token door. The Even app
+fetches it natively (no CORS, no custom headers), about every 60 s while the widget is on
+the Dashboard:
+- The token goes in the **JSON body**, `{"token": "…"}`, so it stays out of URLs and logs.
+  The manifest maps it from the plugin's `bridge.setLocalStorage("token")` (manifest
+  `config.token.source.localStorage`), so saving the token in the plugin is the whole setup.
+- A bearer header works too. `?token=` in the URL never does.
+- The same rules as the other glasses routes apply: 404 while `--glasses` is off, failures
+  share the glasses throttle, and the body is capped at 4 KB.
+- It returns four display-ready strings, `card_top`, `card_bottom`, `exp_top` and
+  `exp_bottom`, mapped one-to-one through `responseMap`/`bindings`.
+- Each view is two stacked 5-line containers, because a text container takes at most
+  512 bytes of refreshed text. Lines are capped at 100 bytes, so a container never goes
+  over.
+- It reveals window names and pane titles, nothing more. The same token can already ask
+  super anything.
+
+**Adding it.** Install or update pi-super 0.3.0 from the beta channel and save the token in the
+plugin as before. Then, in the Even app's **Dashboard settings → Add widget**, pick pi-super.
+Without a saved token the widget shows "needs setup". Tapping it on the glasses only expands
+it; widgets have no custom actions.
+
+**Tested:**
+- unit tests: the classification (state, names, what, order, idle count), the line and byte
+  budgets under a crowd of long multibyte titles, and the endpoint's token scoping and
+  throttle;
+- `evenhub pack` validates the widget files.
+
+**Untested on the hardware:** how the card actually looks on the Dashboard (margins, whether
+all ten lines show), and whether Even's Portal and app accept the POST form. The docs
+recommend GET with compatibility fields for uploads. If the POST form fails, switch the
+manifest to `GET` with `query` and accept `?token=` on this one route.
+
+**Releasing a new loader** (only for `shell/`, the widget included, or `app.json` changes; the app itself ships with
 the server). Bump `version` in `glasses/app.json`. Then, in `glasses/`, run
 `npm install && npm run pack` and
 `npx evenhub upload pisuper-glasses.ehpk -m "<changes>"`, then

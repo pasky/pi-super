@@ -22,10 +22,11 @@ import { PaneChat } from "./pane-chat.js";
 import { scrollBottomKey } from "./pi-keybindings.js";
 import { PromptLog } from "./prompts.js";
 import { SESSION_PREFIX, sweepStaleSessions, TermConnection } from "./term.js";
-import { Tmux } from "./tmux.js";
+import { Tmux, type TmuxWindow } from "./tmux.js";
 import { MAX_UPLOAD_BYTES, readBody, storeUpload } from "./uploads.js";
 import { CODEX_VOICES, detectVoiceConfig, negotiateOffer } from "./voice.js";
 import { PasskeyStore, rpIdFor, SESSION_COOKIE } from "./webauthn.js";
+import { loadMeasure, type Measure, summarize, widgetData } from "./widget.js";
 
 const MIME: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
@@ -737,11 +738,12 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	 * The Even Hub plugin (glasses/, docs/glasses.md): a voice call with super from the Even
 	 * app's WebView, which can do no passkeys. The glasses token opens exactly this and the
 	 * chat socket at /ws/glasses — no terminal, panes, files or uploads, and no direct mode or
-	 * dictation (both read the screen). Its own paths rather than the app's, so no request is
+	 * dictation (both read the screen) — plus the Dashboard widget's agent list (widget.ts),
+	 * window names and titles only. Its own paths rather than the app's, so no request is
 	 * ever judged by two credentials at once.
 	 *
-	 * CORS `*` is safe here and nowhere else: these routes honour only an explicit bearer
-	 * header, never a cookie, so another origin gets nothing a script there could not already
+	 * CORS `*` is safe here and nowhere else: these routes honour only an explicit token
+	 * (bearer header, or the widget's JSON body), never a cookie, so another origin gets nothing a script there could not already
 	 * get with the token in hand. (The Even WebView's own origin is not documented.)
 	 */
 	async function handleGlassesApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -755,7 +757,21 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			res.end();
 			return;
 		}
-		const verdict = checkGlassesToken(req, bearerOf(req));
+		const widget = `${req.method} ${url.pathname}` === "POST /api/glasses/widget";
+		let token = bearerOf(req);
+		// The Dashboard widget's requests come from the Even app's native network layer, which
+		// sends no headers of ours: the token arrives in the JSON body (manifest `data.request.body`),
+		// which keeps it out of URLs and logs. Nothing is read before the door is known to be open.
+		if (widget && !token && currentGlassesToken()) {
+			try {
+				const body = JSON.parse((await readBody(req, 4096)).toString("utf8") || "{}") as { token?: unknown };
+				token = typeof body?.token === "string" ? body.token.trim() : "";
+			} catch {
+				sendJson(res, 400, { error: "bad request" });
+				return;
+			}
+		}
+		const verdict = checkGlassesToken(req, token);
 		if (verdict !== "ok") {
 			const status = { closed: 404, throttled: 429, bad: 401 }[verdict];
 			sendJson(res, status, { error: verdict === "closed" ? "not found" : verdict === "bad" ? "unauthorized" : "too many failed attempts" });
@@ -773,9 +789,33 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				log(`glasses: ${clientIp(req)} dials (origin ${req.headers.origin ?? "none"})`);
 				await voiceOffer(req, res, url);
 				return;
+			case "POST /api/glasses/widget":
+				sendJson(res, 200, widgetData(summarize(await agentWindows()), Date.now() / 1000, await (measure ??= loadMeasure())), {
+					"cache-control": "no-store",
+				});
+				return;
 			default:
 				sendJson(res, 404, { error: "not found" });
 		}
+	}
+
+	let measure: Promise<Measure> | undefined;
+
+	/**
+	 * Every window of every real session, like super's tmux_windows: an agent waiting for the
+	 * user is news in whichever session it sits. Grouped sessions (ours among them) share
+	 * windows, so each is counted once.
+	 */
+	async function agentWindows(): Promise<TmuxWindow[]> {
+		const seen = new Set<string>();
+		const out: TmuxWindow[] = [];
+		for (const s of await tmux.listSessions()) {
+			if (s.name.startsWith(SESSION_PREFIX)) continue;
+			// a session can vanish between the two calls
+			const windows = await tmux.listWindows(s.name).catch(() => []);
+			for (const w of windows) if (!seen.has(w.id)) (seen.add(w.id), out.push(w));
+		}
+		return out;
 	}
 
 	function voiceConfig(): Record<string, unknown> {

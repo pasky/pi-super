@@ -1,0 +1,44 @@
+{
+  "layout": "layout.json",
+  "icon": "icon.png",
+  "config": {
+    "token": {
+      "type": "string",
+      "source": { "localStorage": "token" },
+      "required": true
+    }
+  },
+  "interval": { "seconds": 60 },
+  "data": {
+    "interval": 60,
+    "endpoint": "https://machine.taila84aa1.ts.net/api/glasses/widget",
+    "request": {
+      "method": "POST",
+      "url": "https://machine.taila84aa1.ts.net/api/glasses/widget",
+      "body": {
+        "token": { "from": "config.token" }
+      }
+    },
+    "responseMap": {
+      "card_top": "$.card_top",
+      "card_bottom": "$.card_bottom",
+      "exp_top": "$.exp_top",
+      "exp_bottom": "$.exp_bottom"
+    }
+  },
+  "defaultData": {
+    "config": { "token": "sample" },
+    "response": {
+      "card_top": "★ muaddib 2m: tests green",
+      "card_bottom": "● pi-super 1m",
+      "exp_top": "★ 1 waiting   ● 1 working",
+      "exp_bottom": ""
+    }
+  },
+  "bindings": {
+    "card_top": { "from": "data.card_top" },
+    "card_bottom": { "from": "data.card_bottom" },
+    "exp_top": { "from": "data.exp_top" },
+    "exp_bottom": { "from": "data.exp_bottom" }
+  }
+}
