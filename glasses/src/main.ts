@@ -45,6 +45,7 @@ const phoneHud = $<HTMLPreElement>("hud");
 const diagEl = $<HTMLPreElement>("diag");
 const serverIn = $<HTMLInputElement>("server");
 const tokenIn = $<HTMLInputElement>("token");
+const selfOnlyIn = $<HTMLInputElement>("selfonly");
 
 // ------------------------------------------------------------------ the bridge
 
@@ -369,17 +370,22 @@ $("save").addEventListener("click", () => {
 	void (async () => {
 		server = serverIn.value.trim() || DEFAULT_SERVER;
 		token = tokenIn.value.trim();
+		mic.selfOnly = selfOnlyIn.checked;
 		await save("server", server);
 		await save("token", token);
+		await save("selfOnly", mic.selfOnly ? "1" : "");
 		setup();
 	})();
+});
+selfOnlyIn.addEventListener("change", () => {
+	mic.selfOnly = selfOnlyIn.checked;
 });
 
 server = (await load("server")) || DEFAULT_SERVER;
 token = await load("token");
-// No "only my voice" filter: on real glasses the Even app tagged 80% of the wearer's own
-// speech as "other" (133 of 166 frames), so it silenced the user. The roles stay in diag.
+mic.selfOnly = (await load("selfOnly")) === "1";
 serverIn.value = server;
 tokenIn.value = token;
+selfOnlyIn.checked = mic.selfOnly;
 await createPage();
 setup();
