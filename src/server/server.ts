@@ -1,13 +1,21 @@
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
+import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import { COOKIE_NAME, isAuthed, isSecureRequest, originAllowed, requestToken, scopeCookies, tokenEquals } from "./auth.js";
 import { compressBody, compressedFile, compressible, encodingHeaders, negotiate } from "./compress.js";
 import { type Config, simpleSlug } from "./config.js";
 import { buildVocabulary, dictationInstructions } from "./dictation.js";
 import { readPeek } from "./files.js";
-import { completion, GlassesBridge, lastUserText, readGlassesToken } from "./glasses.js";
+import {
+	completion,
+	GLASSES_WS_BEARER,
+	GLASSES_WS_PROTOCOL,
+	GlassesBridge,
+	lastUserText,
+	readGlassesToken,
+} from "./glasses.js";
 import { type ChatAgent, type ChatItem, MetaAgent } from "./meta.js";
 import { MuaddibAgent } from "./muaddib.js";
 import { PaneChat } from "./pane-chat.js";
@@ -153,6 +161,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	/** not in super's conversation right now */
 	const offSuper = (ws: WebSocket): boolean => directClients.has(ws) || switching.has(ws);
 	const inactiveMetaClients = new Set<WebSocket>();
+	/** the Even Hub plugin: in super's conversation, but not a screen super can switch */
+	const glassesClients = new Set<WebSocket>();
 	/** Last foreground/interacting browser; meta UI commands must never move every client. */
 	let activeMetaClient: WebSocket | undefined;
 
@@ -177,7 +187,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	 * Revoking a passkey (or a session simply expiring) has to reach the sockets it opened,
 	 * or revocation is a lie for as long as the tab stays open.
 	 */
-	const socketAuth = new Map<WebSocket, { kind: "session"; id: string } | { kind: "token" }>();
+	const socketAuth = new Map<WebSocket, SocketAuth>();
 	const revalidate = setInterval(() => {
 		for (const [ws, who] of socketAuth) {
 			if (ws.readyState === WebSocket.CLOSED) {
@@ -187,7 +197,13 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			// A token-authenticated socket outlives the moment the token stops being enough:
 			// enrolling the first passkey flips the policy, and the shell opened with the old
 			// credential would otherwise keep running for as long as the tab stays open.
-			const ok = who.kind === "token" ? !passkeyRequired() || cfg.allowToken : passkeys.sessionAlive(who.id);
+			// The glasses socket lives exactly as long as its token does (`--glasses-off`).
+			const ok =
+				who.kind === "token"
+					? !passkeyRequired() || cfg.allowToken
+					: who.kind === "glasses"
+						? tokenEquals(currentGlassesToken() ?? "", who.token)
+						: passkeys.sessionAlive(who.id);
 			if (ok) continue;
 			log(`auth: ${who.kind} no longer authorized — closing its socket`);
 			socketAuth.delete(ws);
@@ -217,7 +233,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		// doing nothing is better than switching the wrong person's desktop or phone.
 		// a client in direct mode is not in super's conversation, so not one super can steer
 		const target = chooseActiveMetaClient(
-			[...metaClients].filter((ws) => !offSuper(ws)),
+			[...metaClients].filter((ws) => !offSuper(ws) && !glassesClients.has(ws)),
 			activeMetaClient && !offSuper(activeMetaClient) ? activeMetaClient : undefined,
 			inactiveMetaClients,
 		);
@@ -363,6 +379,10 @@ export function createServer(cfg: Config, token: string): SuperServer {
 
 		if (url.pathname === "/v1/models" || url.pathname === "/v1/chat/completions") {
 			await handleGlasses(req, res, url);
+			return;
+		}
+		if (url.pathname.startsWith("/api/glasses/")) {
+			await handleGlassesApi(req, res, url);
 			return;
 		}
 
@@ -639,25 +659,43 @@ export function createServer(cfg: Config, token: string): SuperServer {
 	 * and only exists while that token does (`--glasses`), so turning it off reaches a
 	 * running server at once.
 	 */
-	async function handleGlasses(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-		const glassesToken = simple || !cfg.metaEnabled ? undefined : readGlassesToken(cfg.stateDir);
-		if (!glassesToken) {
-			sendJson(res, 404, { error: "not found" });
-			return;
-		}
+	/** The glasses token while the door is open (`--glasses`); there is no door without super. */
+	function currentGlassesToken(): string | undefined {
+		return simple || !cfg.metaEnabled ? undefined : readGlassesToken(cfg.stateDir);
+	}
+
+	function checkGlassesToken(req: IncomingMessage, got: string): "ok" | "closed" | "throttled" | "bad" {
+		const glassesToken = currentGlassesToken();
+		if (!glassesToken) return "closed";
 		// Failures only, in a bucket of their own: guessing must stay slow, but a working
 		// glasses session must not be throttled, nor share a budget with passkey logins.
 		const peer = `glasses:${req.socket.remoteAddress ?? "?"}`;
 		const fails = authHits.get(peer);
-		if (fails && fails.resetAt >= Date.now() && fails.count >= 10) {
-			sendJson(res, 429, { error: { message: "too many failed attempts, wait a minute", type: "rate_limit_error" } });
-			return;
-		}
-		const auth = req.headers.authorization;
-		const got = auth?.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+		if (fails && fails.resetAt >= Date.now() && fails.count >= 10) return "throttled";
 		if (!tokenEquals(got, glassesToken)) {
 			rateLimit(peer, 10);
 			log(`glasses: bad token from ${clientIp(req)}`);
+			return "bad";
+		}
+		return "ok";
+	}
+
+	const bearerOf = (req: IncomingMessage): string => {
+		const auth = req.headers.authorization;
+		return auth?.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+	};
+
+	async function handleGlasses(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+		const verdict = checkGlassesToken(req, bearerOf(req));
+		if (verdict === "closed") {
+			sendJson(res, 404, { error: "not found" });
+			return;
+		}
+		if (verdict === "throttled") {
+			sendJson(res, 429, { error: { message: "too many failed attempts, wait a minute", type: "rate_limit_error" } });
+			return;
+		}
+		if (verdict === "bad") {
 			sendJson(res, 401, { error: { message: "unauthorized", type: "invalid_request_error" } });
 			return;
 		}
@@ -689,6 +727,101 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		});
 		log(`glasses: reply: ${preview(reply)}`);
 		sendJson(res, 200, completion(reply));
+	}
+
+	/**
+	 * The Even Hub plugin (glasses/, docs/glasses.md): a voice call with super from the Even
+	 * app's WebView, which can do no passkeys. The glasses token opens exactly this and the
+	 * chat socket at /ws/glasses — no terminal, panes, files or uploads, and no direct mode or
+	 * dictation (both read the screen). Its own paths rather than the app's, so no request is
+	 * ever judged by two credentials at once.
+	 *
+	 * CORS `*` is safe here and nowhere else: these routes honour only an explicit bearer
+	 * header, never a cookie, so another origin gets nothing a script there could not already
+	 * get with the token in hand. (The Even WebView's own origin is not documented.)
+	 */
+	async function handleGlassesApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+		res.setHeader("access-control-allow-origin", "*");
+		if (req.method === "OPTIONS") {
+			res.writeHead(204, {
+				"access-control-allow-methods": "GET, POST, OPTIONS",
+				"access-control-allow-headers": "Authorization, Content-Type",
+				"access-control-max-age": "86400",
+			});
+			res.end();
+			return;
+		}
+		const verdict = checkGlassesToken(req, bearerOf(req));
+		if (verdict !== "ok") {
+			const status = { closed: 404, throttled: 429, bad: 401 }[verdict];
+			sendJson(res, status, { error: verdict === "closed" ? "not found" : verdict === "bad" ? "unauthorized" : "too many failed attempts" });
+			return;
+		}
+		switch (`${req.method} ${url.pathname}`) {
+			case "GET /api/glasses/voice/config":
+				sendJson(res, 200, voiceConfig());
+				return;
+			case "POST /api/glasses/voice/offer":
+				if (url.searchParams.has("target") || url.searchParams.has("mode")) {
+					sendJson(res, 403, { error: "the glasses talk to super only" });
+					return;
+				}
+				log(`glasses: ${clientIp(req)} dials (origin ${req.headers.origin ?? "none"})`);
+				await voiceOffer(req, res, url);
+				return;
+			default:
+				sendJson(res, 404, { error: "not found" });
+		}
+	}
+
+	function voiceConfig(): Record<string, unknown> {
+		const voice = detectVoiceConfig();
+		return {
+			...voice,
+			// what a call may ask for instead (?voice= on the offer)
+			voices: voice.provider === "codex" ? CODEX_VOICES : [],
+			enabled: voice.provider !== "none" && cfg.metaEnabled,
+			// without a meta agent there is nothing for a voice front end to delegate to,
+			// so the client must not fall back to browser speech either
+			meta: cfg.metaEnabled,
+		};
+	}
+
+	async function voiceOffer(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+		// Every call is minted on the owner's voice subscription. A public instance must
+		// not be a free voice line: a few dials and redials an hour are a person.
+		if (simple && !rateLimit("voice-offer", 30, 3_600_000)) {
+			sendJson(res, 429, { error: "too many calls this hour" });
+			return;
+		}
+		const voice = detectVoiceConfig();
+		// a voice the user picked — only from the set this backend has: a V2 name in a
+		// gpt-live session is a 403 that looks like an entitlement failure
+		const asked = url.searchParams.get("voice");
+		if (asked && voice.provider === "codex" && CODEX_VOICES.includes(asked)) voice.voice = asked;
+		const sdp = (await readBody(req, 1024 * 1024)).toString("utf8");
+		const direct = url.searchParams.get("target");
+		const dictation = url.searchParams.get("mode") === "dictation";
+		const briefing = direct && !simple && !dictation ? await directInstructions(direct) : undefined;
+		// a call meant to be one pi's voice must not quietly become super's instead
+		if (direct && !simple && !dictation && !briefing) {
+			sendJson(res, 409, { error: "can't call that window's pi: it is not running there" });
+			return;
+		}
+		// same session, different job: ?mode=dictation asks the model to be a microphone
+		const instructions = dictation
+			? dictationInstructions(cfg.metaDir, await screenVocabulary(url))
+			: (briefing ||
+					// No catch-up request in simple mode: the voice there is a pure relay that needs no
+					// context, and the request would land in her conversation as one she never made.
+					voiceInstructions(cfg.metaDir, simple ? 0 : meta.conversationTurns, simple ? "simple-voice-prompt.md" : undefined, simple ? cfg.lang : undefined));
+		const result = await negotiateOffer(voice, sdp, instructions);
+		if (!result.ok) {
+			sendJson(res, result.status >= 400 ? result.status : 502, { error: result.error });
+			return;
+		}
+		res.writeHead(200, { "content-type": "application/sdp", "cache-control": "no-store" });
+		res.end(result.sdp);
 	}
 
 	async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -754,60 +887,16 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				res.end(peek.body);
 				return;
 			}
-			case "GET /api/voice/config": {
-				const voice = detectVoiceConfig();
-				sendJson(res, 200, {
-					...voice,
-					// what a call may ask for instead (?voice= on the offer)
-					voices: voice.provider === "codex" ? CODEX_VOICES : [],
-					enabled: voice.provider !== "none" && cfg.metaEnabled,
-					// without a meta agent there is nothing for a voice front end to delegate to,
-					// so the client must not fall back to browser speech either
-					meta: cfg.metaEnabled,
-				});
+			case "GET /api/voice/config":
+				sendJson(res, 200, voiceConfig());
 				return;
-			}
-			case "POST /api/voice/offer": {
+			case "POST /api/voice/offer":
 				if (!originAllowed(req, cfg.allowedOrigins)) {
 					sendJson(res, 403, { error: "bad origin" });
 					return;
 				}
-				// Every call is minted on the owner's voice subscription. A public instance must
-				// not be a free voice line: a few dials and redials an hour are a person.
-				if (simple && !rateLimit("voice-offer", 30, 3_600_000)) {
-					sendJson(res, 429, { error: "too many calls this hour" });
-					return;
-				}
-				const voice = detectVoiceConfig();
-				// a voice the user picked — only from the set this backend has: a V2 name in a
-				// gpt-live session is a 403 that looks like an entitlement failure
-				const asked = url.searchParams.get("voice");
-				if (asked && voice.provider === "codex" && CODEX_VOICES.includes(asked)) voice.voice = asked;
-				const sdp = (await readBody(req, 1024 * 1024)).toString("utf8");
-				const direct = url.searchParams.get("target");
-				const dictation = url.searchParams.get("mode") === "dictation";
-				const briefing = direct && !simple && !dictation ? await directInstructions(direct) : undefined;
-				// a call meant to be one pi's voice must not quietly become super's instead
-				if (direct && !simple && !dictation && !briefing) {
-					sendJson(res, 409, { error: "can't call that window's pi: it is not running there" });
-					return;
-				}
-				// same session, different job: ?mode=dictation asks the model to be a microphone
-				const instructions = dictation
-					? dictationInstructions(cfg.metaDir, await screenVocabulary(url))
-					: (briefing ||
-							// No catch-up request in simple mode: the voice there is a pure relay that needs no
-							// context, and the request would land in her conversation as one she never made.
-							voiceInstructions(cfg.metaDir, simple ? 0 : meta.conversationTurns, simple ? "simple-voice-prompt.md" : undefined, simple ? cfg.lang : undefined));
-				const result = await negotiateOffer(voice, sdp, instructions);
-				if (!result.ok) {
-					sendJson(res, result.status >= 400 ? result.status : 502, { error: result.error });
-					return;
-				}
-				res.writeHead(200, { "content-type": "application/sdp", "cache-control": "no-store" });
-				res.end(result.sdp);
+				await voiceOffer(req, res, url);
 				return;
-			}
 			case "POST /api/upload": {
 				if (!originAllowed(req, cfg.allowedOrigins)) {
 					sendJson(res, 403, { error: "bad origin" });
@@ -925,14 +1014,21 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		// (serverNoContextTakeover is left at its default: setting it to false would refuse a
 		// client that asks for no takeover outright, instead of just compressing less.)
 		perMessageDeflate: { clientNoContextTakeover: true },
+		// The glasses socket offers its token as a second subprotocol: never echo that one.
+		handleProtocols: (protocols) =>
+			protocols.has(GLASSES_WS_PROTOCOL) ? GLASSES_WS_PROTOCOL : (protocols.values().next().value ?? false),
 	});
 
 	http.on("upgrade", (req, socket, head) => {
 		// Everything in here runs before authentication: a throw would kill the process.
 		let url: URL;
-		let who: { kind: "session"; id: string } | { kind: "token" } | undefined;
+		let who: SocketAuth | undefined;
 		try {
 			url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+			if (url.pathname === "/ws/glasses") {
+				upgradeGlasses(req, socket, head);
+				return;
+			}
 			const session = passkeys.sessionFor(req);
 			const tok = requestToken(req, url);
 			const tokenOk =
@@ -970,6 +1066,29 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			void onConnection(ws, url, clientIp(req));
 		});
 	});
+
+	/**
+	 * super's chat for the Even Hub plugin, on the glasses token. No Origin check: nothing
+	 * ambient (no cookie) authenticates this socket, only the token the page itself offers.
+	 */
+	function upgradeGlasses(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+		const offered = String(req.headers["sec-websocket-protocol"] ?? "")
+			.split(",")
+			.map((p) => p.trim());
+		const bearer = offered.find((p) => p.startsWith(GLASSES_WS_BEARER))?.slice(GLASSES_WS_BEARER.length) ?? "";
+		const verdict = offered.includes(GLASSES_WS_PROTOCOL) ? checkGlassesToken(req, bearer) : "bad";
+		if (verdict !== "ok") {
+			const status = { closed: "404 Not Found", throttled: "429 Too Many Requests", bad: "401 Unauthorized" }[verdict];
+			socket.write(`HTTP/1.1 ${status}\r\n\r\n`);
+			socket.destroy();
+			return;
+		}
+		wss.handleUpgrade(req, socket, head, (ws) => {
+			socketAuth.set(ws, { kind: "glasses", token: bearer });
+			log(`glasses: ${clientIp(req)} chat socket (origin ${req.headers.origin ?? "none"})`);
+			onMetaConnection(ws, clientIp(req), null, true);
+		});
+	}
 
 	async function onConnection(ws: WebSocket, url: URL, ip: string): Promise<void> {
 		const send = (msg: unknown) => {
@@ -1243,9 +1362,15 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		}
 	}
 
-	function onMetaConnection(ws: WebSocket, ip: string, initialTarget: string | null): void {
-		log(`meta ws: ${ip} connected`);
+	/**
+	 * `glasses`: the Even Hub plugin on the glasses token, which may talk to super and listen,
+	 * nothing more: no direct mode (typing into a pi's pane), no /new, no starting or stopping
+	 * the agent, and no claim to be the screen super's client_show moves.
+	 */
+	function onMetaConnection(ws: WebSocket, ip: string, initialTarget: string | null, glasses = false): void {
+		log(`meta ws: ${ip} connected${glasses ? " (glasses)" : ""}`);
 		metaClients.add(ws);
+		if (glasses) glassesClients.add(ws);
 		const send = (msg: unknown) => {
 			if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
 		};
@@ -1341,6 +1466,10 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			queue = queue.then(() => onMetaMessage(msg)).catch((err: Error) => send({ t: "error", error: String(err.message) }));
 		});
 		const onMetaMessage = async (msg: Record<string, unknown>): Promise<void> => {
+			if (glasses && !GLASSES_MESSAGES.has(String(msg.t))) {
+				send({ t: "error", error: `not on the glasses token: ${String(msg.t)}` });
+				return;
+			}
 			switch (msg.t) {
 				case "active":
 					inactiveMetaClients.delete(ws);
@@ -1375,7 +1504,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					}
 					// A prompt identifies its client, but a background client remains ineligible;
 					// it must report foreground activity before asking to move a screen.
-					if (!inactiveMetaClients.has(ws)) activeMetaClient = ws;
+					if (!inactiveMetaClients.has(ws) && !glasses) activeMetaClient = ws;
 					const text = String(msg.text ?? "");
 					// The journal is the only place to see whether a *voice* prompt ever
 					// reached the agent: the phone shows the chat, but when nothing comes
@@ -1434,6 +1563,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			switching.delete(ws);
 			if (activeMetaClient === ws) activeMetaClient = undefined;
 			inactiveMetaClients.delete(ws);
+			glassesClients.delete(ws);
 			if (metaClients.delete(ws)) log(`meta ws: ${ip} disconnected`);
 		};
 		ws.on("close", drop);
@@ -1458,6 +1588,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			for (const term of live) await term.dispose();
 			live.clear();
 			metaClients.clear();
+			glassesClients.clear();
 			inactiveMetaClients.clear();
 			activeMetaClient = undefined;
 			wss.close();
@@ -1465,6 +1596,11 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		},
 	};
 }
+
+/** What the glasses token may say on super's chat socket (see onMetaConnection). */
+const GLASSES_MESSAGES = new Set(["prompt", "abort", "voiceTranscript", "ping"]);
+
+type SocketAuth = { kind: "session"; id: string } | { kind: "token" } | { kind: "glasses"; token: string };
 
 /** All simple mode's app needs; every other API route is closed in that mode. */
 const SIMPLE_API = new Set(["GET /api/voice/config", "POST /api/voice/offer"]);

@@ -1370,3 +1370,132 @@ setInterval(() => {}, 1000);
 		await server.close();
 	}
 });
+
+test("glasses plugin: its token opens super's chat and the voice dial, and nothing else", async () => {
+	const { WebSocket } = await import("ws");
+	const dir = tempDir("pi-super-glasses-plugin-");
+	const fakePi = join(dir, "fake-pi.mjs");
+	writeFileSync(
+		fakePi,
+		`process.stdin.setEncoding("utf8");
+let buf = "";
+const say = (ev) => process.stdout.write(JSON.stringify(ev) + "\\n");
+process.stdin.on("data", (chunk) => {
+	buf += chunk;
+	let i;
+	while ((i = buf.indexOf("\\n")) >= 0) {
+		const cmd = JSON.parse(buf.slice(0, i));
+		buf = buf.slice(i + 1);
+		if (cmd.type !== "prompt") continue;
+		say({ type: "agent_start" });
+		say({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "heard: " + cmd.message } });
+		say({ type: "agent_settled" });
+	}
+});
+setInterval(() => {}, 1000);
+`,
+	);
+	const shim = join(dir, "pi");
+	writeFileSync(shim, `#!/bin/sh\nexec ${process.execPath} ${fakePi}\n`, { mode: 0o755 });
+	const { createServer } = await import("../dist/server/server.js");
+	const { ensureGlassesToken, removeGlassesToken } = await import("../dist/server/glasses.js");
+	// the live setup: passkeys are the gate, so the app token alone opens nothing either
+	const cfg = {
+		...parseArgs(["--state-dir", join(dir, "state"), "--auth", "passkey"]),
+		clientDir: dir,
+		metaDir: join(import.meta.dirname, "..", "src", "meta"),
+		piBin: shim,
+	};
+	mkdirSync(cfg.stateDir, { recursive: true });
+	const appToken = "x".repeat(43);
+	const server = createServer(cfg, appToken);
+	await new Promise((resolve) => server.http.listen(0, "127.0.0.1", resolve));
+	const port = server.http.address().port;
+	const base = `http://127.0.0.1:${port}`;
+	const call = (path, token, init = {}) =>
+		fetch(base + path, { ...init, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...init.headers } });
+	/** resolves with the open socket, or with the HTTP status the upgrade was refused with */
+	const dial = (path, protocols, opts = {}) =>
+		new Promise((resolve) => {
+			const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, protocols, opts);
+			ws.once("open", () => resolve(ws));
+			ws.once("unexpected-response", (_req, res) => resolve(res.statusCode));
+			ws.once("error", () => resolve("error"));
+		});
+	const glassesWs = (token) => dial("/ws/glasses", ["pi-super-glasses", `bearer.${token}`]);
+	try {
+		assert.equal((await call("/api/glasses/voice/config", appToken)).status, 404, "closed until --glasses");
+		assert.equal(await glassesWs(appToken), 404);
+		const token = ensureGlassesToken(cfg.stateDir);
+
+		// CORS: the Even WebView is another origin, and Authorization makes every call preflight
+		const pre = await fetch(`${base}/api/glasses/voice/offer`, {
+			method: "OPTIONS",
+			headers: { origin: "https://even.example", "access-control-request-headers": "authorization,content-type" },
+		});
+		assert.equal(pre.status, 204);
+		assert.equal(pre.headers.get("access-control-allow-origin"), "*");
+		assert.match(pre.headers.get("access-control-allow-headers"), /Authorization/);
+		assert.equal((await call("/api/glasses/voice/config", appToken)).status, 401, "the app token is not the glasses token");
+		const cfgRes = await call("/api/glasses/voice/config", token);
+		assert.equal(cfgRes.status, 200);
+		assert.equal(cfgRes.headers.get("access-control-allow-origin"), "*");
+		assert.equal((await cfgRes.json()).meta, true);
+		for (const q of ["?target=%251", "?mode=dictation"]) {
+			const res = await call(`/api/glasses/voice/offer${q}`, token, { method: "POST", body: "v=0" });
+			assert.equal(res.status, 403, `${q}: direct mode and dictation read the screen`);
+		}
+		assert.equal((await call("/api/glasses/state", token)).status, 404);
+
+		// everything else stays behind the passkey
+		for (const path of ["/api/state", "/api/capture?target=%251", "/api/file?path=/etc/passwd", "/api/voice/config"]) {
+			assert.equal((await call(path, token)).status, 401, path);
+			assert.equal((await call(`${path}${path.includes("?") ? "&" : "?"}token=${token}`)).status, 401, `${path} ?token=`);
+		}
+		assert.equal((await call("/api/upload", token, { method: "POST", body: "x" })).status, 401);
+		assert.equal(await dial("/ws", ["pi-super-glasses", `bearer.${token}`]), 401, "no terminal");
+		assert.equal(await dial(`/ws?token=${token}`), 401, "no terminal via ?token=");
+		assert.equal(await dial("/ws/meta", ["pi-super-glasses", `bearer.${token}`]), 401);
+		assert.equal(await dial("/ws/meta", undefined, { headers: { authorization: `Bearer ${token}` } }), 401);
+		assert.equal(await glassesWs("y".repeat(64)), 401, "a wrong token");
+		assert.equal(await dial("/ws/glasses", [`bearer.${token}`]), 401, "the protocol must be named too");
+		assert.equal(await dial("/ws/glasses", undefined, { headers: { cookie: `pi_super=${appToken}` } }), 401, "no cookies here");
+
+		// the socket: super's conversation, talk and listen only
+		const ws = await glassesWs(token);
+		assert.ok(ws instanceof WebSocket, `glasses socket refused: ${ws}`);
+		assert.equal(ws.protocol, "pi-super-glasses", "the token is never echoed back");
+		const inbox = [];
+		const waitFor = (pred, what) =>
+			new Promise((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), 5000);
+				const check = () => {
+					const hit = inbox.find(pred);
+					if (hit) {
+						clearTimeout(timer);
+						resolve(hit);
+					} else setTimeout(check, 20);
+				};
+				check();
+			});
+		ws.on("message", (data) => inbox.push(JSON.parse(String(data))));
+		await waitFor((m) => m.t === "init", "init");
+		for (const t of ["target", "newSession", "start", "stop", "active"]) {
+			ws.send(JSON.stringify({ t, window: "%1" }));
+			await waitFor((m) => m.t === "error" && m.error.includes(t), `${t} refused`);
+		}
+		// a prompt addressed to a pi is dropped like any prompt that outlived a switch
+		ws.send(JSON.stringify({ t: "prompt", text: "rm -rf", source: "voice", target: "%1" }));
+		ws.send(JSON.stringify({ t: "prompt", text: "what is muaddib doing", source: "voice", target: null }));
+		const reply = await waitFor((m) => m.t === "item" && m.item.kind === "assistant" && m.item.text.includes("muaddib"), "the reply");
+		assert.equal(reply.item.text, "heard: what is muaddib doing");
+		assert.ok(!inbox.some((m) => m.t === "item" && String(m.item.text).includes("rm -rf") && m.item.kind !== "system"));
+		ws.close();
+
+		removeGlassesToken(cfg.stateDir);
+		assert.equal(await glassesWs(token), 404, "--glasses-off reaches a running server");
+		assert.equal((await call("/api/glasses/voice/config", token)).status, 404);
+	} finally {
+		await server.close();
+	}
+});

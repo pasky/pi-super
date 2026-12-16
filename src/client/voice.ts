@@ -184,6 +184,17 @@ export interface VoiceOptions {
 	 * one only when she would otherwise wait in silence, and then it is the point.
 	 */
 	speakStatus?: boolean;
+	/**
+	 * Where the call's microphone comes from instead of getUserMedia: the glasses client
+	 * (glasses/) feeds it the glasses mic, which only exists as PCM chunks from the Even app.
+	 * Called once per dial; the call stops the stream's tracks when it is done with them.
+	 */
+	getMic?: () => Promise<MediaStream>;
+	/**
+	 * Reach the server's voice routes (`/api/voice/config`, `/api/voice/offer?…`): the glasses
+	 * client is not served by pi-super, so it adds the server's address and its token.
+	 */
+	api?: (path: string, init?: RequestInit) => Promise<Response>;
 }
 
 interface SpeechRecognitionEventLike {
@@ -226,6 +237,7 @@ function chunk(text: string): string[] {
 }
 
 export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi {
+	const callServer = options.api ?? ((path: string, init?: RequestInit) => fetch(path, init));
 	let pc: RTCPeerConnection | undefined;
 	let dc: RTCDataChannel | undefined;
 	let mic: MediaStream | undefined;
@@ -301,9 +313,12 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 
 	async function loadConfig(): Promise<VoiceConfig> {
 		if (api.config) return api.config;
-		const cfg = (await (await fetch("/api/voice/config")).json()) as VoiceConfig;
-		// no meta agent => nothing to delegate to, so no fallback either
-		if (!cfg.enabled && cfg.meta !== false && speechRecognitionCtor()) {
+		const res = await callServer("/api/voice/config");
+		if (!res.ok) throw new Error(`voice config: ${res.status} ${res.statusText}`);
+		const cfg = (await res.json()) as VoiceConfig;
+		// no meta agent => nothing to delegate to, so no fallback either; and browser speech
+		// would listen to the phone, not to the microphone we were given
+		if (!cfg.enabled && cfg.meta !== false && !options.getMic && speechRecognitionCtor()) {
 			cfg.provider = "local";
 			cfg.enabled = true;
 			cfg.delegation = "tool";
@@ -342,9 +357,11 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 				return;
 			}
 
-			const stream = await navigator.mediaDevices.getUserMedia({
-				audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-			});
+			const stream = options.getMic
+				? await options.getMic()
+				: await navigator.mediaDevices.getUserMedia({
+						audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+					});
 			if (stale()) {
 				for (const t of stream.getTracks()) t.stop();
 				return;
@@ -406,7 +423,7 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 			if (api.preferredVoice) query.set("voice", api.preferredVoice);
 			briefedFor = api.target;
 			if (briefedFor) query.set("target", briefedFor);
-			const res = await fetch(`/api/voice/offer${query.size ? `?${query}` : ""}`, {
+			const res = await callServer(`/api/voice/offer${query.size ? `?${query}` : ""}`, {
 				method: "POST",
 				headers: { "content-type": "application/sdp" },
 				body: pc.localDescription?.sdp ?? offer.sdp ?? "",

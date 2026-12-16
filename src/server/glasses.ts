@@ -13,6 +13,14 @@ import type { ChatAgent } from "./meta.js";
 /** Marks a turn as heard through the glasses, for the prompt (meta-prompt.md, "Glasses"). */
 export const GLASSES_TAG = "[glasses]";
 
+/**
+ * The Even Hub plugin (glasses/) opens super's chat socket at /ws/glasses. A browser cannot
+ * set headers on a WebSocket, so the token rides in the subprotocol list as
+ * `${GLASSES_WS_BEARER}<token>` next to GLASSES_WS_PROTOCOL, which is the one echoed back.
+ */
+export const GLASSES_WS_PROTOCOL = "pi-super-glasses";
+export const GLASSES_WS_BEARER = "bearer.";
+
 /** Under the ~30 s the glasses wait, with room for the network and Even's own handling. */
 export const GLASSES_REPLY_MS = 24_000;
 
