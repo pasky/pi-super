@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no" />
+		<title>pi-super</title>
+		<style>
+			html,
+			body {
+				margin: 0;
+				background: #232323;
+				color: #e5e5e5;
+				font: 15px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+				touch-action: manipulation;
+				-webkit-text-size-adjust: 100%;
+				overscroll-behavior: none;
+			}
+			main {
+				padding: 16px;
+				display: flex;
+				flex-direction: column;
+				gap: 12px;
+			}
+			h1 {
+				font-size: 18px;
+				margin: 0;
+			}
+			label {
+				display: flex;
+				flex-direction: column;
+				gap: 4px;
+				font-size: 13px;
+				color: #aaa;
+			}
+			label.check {
+				flex-direction: row;
+				align-items: center;
+				gap: 8px;
+			}
+			input[type="text"],
+			input[type="password"] {
+				font: inherit;
+				padding: 8px;
+				border-radius: 6px;
+				border: 1px solid #555;
+				background: #111;
+				color: #eee;
+			}
+			.row {
+				display: flex;
+				gap: 8px;
+			}
+			button {
+				font: inherit;
+				padding: 10px 14px;
+				border-radius: 8px;
+				border: 0;
+				background: #3a6;
+				color: #fff;
+				flex: 1;
+			}
+			button.secondary {
+				background: #444;
+			}
+			pre {
+				margin: 0;
+				padding: 10px;
+				background: #000;
+				color: #5f5;
+				border-radius: 6px;
+				white-space: pre-wrap;
+				word-break: break-word;
+				min-height: 8em;
+			}
+			#diag {
+				color: #888;
+				font-size: 12px;
+				min-height: 4em;
+			}
+			.hint {
+				color: #888;
+				font-size: 12px;
+			}
+		</style>
+	</head>
+	<body>
+		<main>
+			<h1>pi-super on the glasses</h1>
+			<pre id="hud">starting…</pre>
+			<div class="row">
+				<button id="call">Call super</button>
+				<button id="hush" class="secondary">Hush</button>
+			</div>
+			<p class="hint">Glasses: long press = call / hang up · tap = hush · double tap = exit.</p>
+			<label>Server <input id="server" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+			<label
+				>Glasses token (<code>pi-super --glasses</code> prints it)
+				<input id="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
+			/></label>
+			<label class="check"><input id="selfonly" type="checkbox" /> Only my voice (silence what the Even app marks as another speaker)</label>
+			<div class="row"><button id="save" class="secondary">Save and reconnect</button></div>
+			<pre id="diag"></pre>
+		</main>
+		<script type="module" src="/src/main.ts"></script>
+	</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "package_id": "dev.pasky.pisuper",
+  "edition": "202601",
+  "name": "pi-super",
+  "version": "0.1.0",
+  "min_sdk_version": "0.0.16",
+  "entrypoint": "index.html",
+  "permissions": [
+    { "name": "g2-microphone", "desc": "Your voice call with super: the glasses mic is the call's microphone." },
+    {
+      "name": "network",
+      "desc": "Talks to your own pi-super server on your tailnet (voice call setup and super's chat).",
+      "whitelist": ["https://machine.taila84aa1.ts.net", "wss://machine.taila84aa1.ts.net"]
+    }
+  ],
+  "supported_languages": ["en"]
+}

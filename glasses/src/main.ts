@@ -1,0 +1,371 @@
+/**
+ * pi-super on the Even G2: a voice call with super, heard through the glasses mic, with the
+ * conversation on the glasses display (docs/glasses.md, "v1").
+ *
+ * The call is src/client/voice.ts unchanged — WebRTC to gpt-live, the offer proxied by
+ * pi-super, the work delegated to super over its chat socket — with the glasses mic fed in
+ * as its microphone (pcm.ts) and the glasses token instead of a passkey. Replies play from
+ * the phone.
+ *
+ * Glasses: long press = call / hang up, tap = hush, double tap = exit.
+ */
+import {
+	AudioInputSource,
+	CreateStartUpPageContainer,
+	type EvenAppBridge,
+	OsEventTypeList,
+	TextContainerProperty,
+	TextContainerUpgrade,
+	waitForEvenAppBridge,
+} from "@evenrealities/even_hub_sdk";
+import { measureTextWrap } from "@evenrealities/pretext";
+import type { MetaState } from "../../src/client/meta.js";
+import { createVoice, type VoiceApi, type VoiceState } from "../../src/client/voice.js";
+import { Hud } from "./hud.js";
+import { createMetaSocket, type GlassesMeta } from "./meta-socket.js";
+import { GlassesMic, type SpeakerRole } from "./pcm.js";
+
+const DEFAULT_SERVER = "https://machine.taila84aa1.ts.net";
+/** one full-screen text container: 576×288, 4 px padding, 27 px lines */
+const SCREEN = { width: 576, height: 288, padding: 4 };
+const LINE_PX = 27;
+const MAX_LINES = Math.floor((SCREEN.height - 2 * SCREEN.padding) / LINE_PX);
+/** the screen is redrawn at most this often (each upgrade is a BLE round trip) */
+const RENDER_MS = 150;
+/** no PCM for this long while a call is up: the mic is reopened */
+const MIC_SILENT_MS = 3000;
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const phoneHud = $<HTMLPreElement>("hud");
+const diagEl = $<HTMLPreElement>("diag");
+const serverIn = $<HTMLInputElement>("server");
+const tokenIn = $<HTMLInputElement>("token");
+const selfOnlyIn = $<HTMLInputElement>("selfonly");
+
+// ------------------------------------------------------------------ the bridge
+
+/** In a plain browser (development) there is no Even app: the phone's own mic then stands in. */
+const bridge: EvenAppBridge | undefined = await Promise.race([
+	waitForEvenAppBridge(),
+	new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 2500)),
+]);
+
+async function load(key: string): Promise<string> {
+	if (bridge) return (await bridge.getLocalStorage(key).catch(() => "")) ?? "";
+	return localStorage.getItem(`pisuper.${key}`) ?? "";
+}
+async function save(key: string, value: string): Promise<void> {
+	if (bridge) await bridge.setLocalStorage(key, value);
+	else localStorage.setItem(`pisuper.${key}`, value);
+}
+
+// ------------------------------------------------------------------ the screen
+
+/** a text container takes at most this much (the simulator enforces 999 bytes) */
+const MAX_BYTES = 990;
+const utf8 = new TextEncoder();
+const hud = new Hud(
+	(text) => utf8.encode(text).length <= MAX_BYTES && measureTextWrap(text, SCREEN.width - 2 * SCREEN.padding).lineCount <= MAX_LINES,
+);
+let pageUp = false;
+let sent = "";
+let sending = false;
+let renderTimer: ReturnType<typeof setTimeout> | undefined;
+
+function render(): void {
+	if (renderTimer) return;
+	renderTimer = setTimeout(flush, RENDER_MS);
+}
+
+async function flush(): Promise<void> {
+	renderTimer = undefined;
+	hud.status = statusLine();
+	const text = hud.render();
+	phoneHud.textContent = text;
+	if (!bridge || !pageUp || text === sent) return;
+	// one upgrade at a time: they are BLE round trips, and a queue of stale ones is lag
+	if (sending) {
+		render();
+		return;
+	}
+	sending = true;
+	sent = text;
+	try {
+		await bridge.textContainerUpgrade(new TextContainerUpgrade({ containerID: 1, containerName: "hud", content: text }));
+	} catch {
+		sent = "";
+	} finally {
+		sending = false;
+	}
+}
+
+async function createPage(): Promise<void> {
+	if (!bridge) return;
+	const screen = new TextContainerProperty({
+		xPosition: 0,
+		yPosition: 0,
+		width: SCREEN.width,
+		height: SCREEN.height,
+		borderWidth: 0,
+		borderColor: 5,
+		paddingLength: SCREEN.padding,
+		containerID: 1,
+		containerName: "hud",
+		content: "pi-super",
+		isEventCapture: 1,
+	});
+	const created = await bridge.createStartUpPageContainer(new CreateStartUpPageContainer({ containerTotalNum: 1, textObject: [screen] }));
+	diag.page = `created ${String(created)}`;
+	pageUp = true;
+	render();
+}
+
+// ------------------------------------------------------------------ state
+
+let server = DEFAULT_SERVER;
+let token = "";
+let meta: GlassesMeta | undefined;
+let voice: VoiceApi | undefined;
+let callState: VoiceState = "idle";
+let callDetail = "";
+let netUp = false;
+let netDetail = "connecting";
+let agent: MetaState | undefined;
+/** the tool super is running right now, for the status line */
+let tool = "";
+let captionId = 0;
+let hushedAt = 0;
+const HUSH_SHOWN_MS = 2000;
+const mic = new GlassesMic();
+let micOn = false;
+let micOpenedAt = 0;
+let micRestarts = 0;
+const diag: Record<string, string> = {};
+
+function statusLine(): string {
+	if (!token) return "pi-super: set the token in the Even app";
+	const call =
+		callState === "live" ? "● LIVE" : callState === "connecting" ? `◌ ${callDetail || "calling"}` : callState === "error" ? `✕ ${callDetail}` : "○ hold to call";
+	const brain = !netUp ? `server ${netDetail}` : agent?.busy ? (tool ? `super: ${tool}` : "super working") : "";
+	const hushed = Date.now() - hushedAt < HUSH_SHOWN_MS ? "hushed" : "";
+	return [call, hushed, brain].filter(Boolean).join("  ").slice(0, 60);
+}
+
+// ------------------------------------------------------------------ the mic
+
+async function openMic(): Promise<void> {
+	if (!bridge) return;
+	micOpenedAt = Date.now();
+	micOn = true;
+	await bridge.audioControl(true, AudioInputSource.Glasses);
+}
+
+function closeMic(): void {
+	mic.close();
+	if (!bridge || !micOn) return;
+	micOn = false;
+	void bridge.audioControl(false).catch(() => {});
+}
+
+// ------------------------------------------------------------------ the call
+
+function setup(): void {
+	voice?.stop({ clearError: true });
+	meta?.close();
+	voice = undefined;
+	meta = undefined;
+	hud.clear();
+	if (!token) {
+		render();
+		return;
+	}
+	const base = server.replace(/\/+$/, "");
+	const auth = token;
+	const m = createMetaSocket(base, auth);
+	const v = createVoice(m, {
+		api: (path, init) => {
+			const headers = new Headers(init?.headers);
+			headers.set("authorization", `Bearer ${auth}`);
+			return fetch(base + path.replace(/^\/api\/voice\//, "/api/glasses/voice/"), { ...init, headers });
+		},
+		getMic: bridge
+			? async () => {
+					const stream = mic.open();
+					await openMic();
+					return stream;
+				}
+			: undefined,
+	});
+	m.onConnection = (up, detail) => {
+		netUp = up;
+		netDetail = detail ?? (up ? "up" : "down");
+		render();
+	};
+	m.onInit = (transcript) => {
+		hud.clear();
+		for (const item of transcript.slice(-6)) {
+			const entry = Hud.fromItem(item);
+			if (entry) hud.upsert(entry);
+		}
+		render();
+	};
+	m.onItem = (item) => {
+		if (item.kind === "tool") tool = item.result === undefined ? (item.name ?? "") : "";
+		const entry = Hud.fromItem(item);
+		if (entry) hud.upsert(entry);
+		render();
+	};
+	m.onState = (s) => {
+		agent = s;
+		if (!s?.busy) tool = "";
+		render();
+	};
+	m.onSpeak = ({ message, kind }) => {
+		v.pushUpdate(message, kind);
+	};
+	v.onState = (s, detail) => {
+		callState = s;
+		callDetail = detail ?? "";
+		if (s === "idle" || s === "error") closeMic();
+		if (s === "live") setTimeout(checkReplyAudio, 1500);
+		$("call").textContent = s === "idle" || s === "error" ? "Call super" : "Hang up";
+		render();
+	};
+	v.onTranscript = (role, text) => {
+		m.logVoice(role, text);
+		// what super's voice says is heard; what it heard is worth seeing (was I understood?)
+		if (role === "user") hud.upsert({ key: `v${++captionId}`, tag: "you: ", text, role: "caption" });
+		render();
+	};
+	v.onNotice = (text) => {
+		hud.upsert({ key: `n${++captionId}`, tag: "! ", text });
+		render();
+	};
+	meta = m;
+	voice = v;
+	render();
+}
+
+function toggleCall(): void {
+	if (!voice) return;
+	if (voice.state === "idle" || voice.state === "error") void voice.start();
+	else voice.stop({ clearError: true });
+}
+
+function hush(): void {
+	if (voice?.state !== "live") return;
+	voice.hush();
+	hushedAt = Date.now();
+	render();
+	setTimeout(render, HUSH_SHOWN_MS + 50);
+}
+
+/**
+ * Reply audio is an <audio> element voice.ts plays without a user gesture. The lock test
+ * showed Web Audio playing that way in the Even WebView; if this element is refused anyway,
+ * route the reply through Web Audio instead (the muted element keeps the stream flowing).
+ */
+function checkReplyAudio(): void {
+	const el = voice?.remoteAudio;
+	if (!el || !el.paused || !(el.srcObject instanceof MediaStream)) {
+		diag.reply = el ? "playing" : "no element";
+		return;
+	}
+	const stream = el.srcObject;
+	el.play().then(
+		() => (diag.reply = "playing (second try)"),
+		() => {
+			diag.reply = "element refused: via Web Audio";
+			el.muted = true;
+			void el.play().catch(() => {});
+			const ctx = mic.context ?? new AudioContext();
+			void ctx.resume().catch(() => {});
+			ctx.createMediaStreamSource(stream).connect(ctx.destination);
+		},
+	);
+}
+
+// ------------------------------------------------------------------ glasses events
+
+if (bridge) {
+	const kind = (e?: { eventType?: OsEventTypeList }) => (e ? (e.eventType ?? OsEventTypeList.CLICK_EVENT) : null);
+	bridge.onEvenHubEvent((event) => {
+		const audio = event.audioEvent;
+		if (audio?.audioPcm) {
+			mic.push(audio.audioPcm, (audio.speakerRole as SpeakerRole | undefined) ?? "unknown");
+			return;
+		}
+		const type = kind(event.sysEvent) ?? kind(event.textEvent);
+		if (type === null) return;
+		diag.lastEvent = OsEventTypeList[type] ?? String(type);
+		switch (type) {
+			case OsEventTypeList.LONG_PRESS_EVENT:
+				toggleCall();
+				break;
+			case OsEventTypeList.CLICK_EVENT:
+				hush();
+				break;
+			case OsEventTypeList.DOUBLE_CLICK_EVENT:
+				void bridge.shutDownPageContainer(1);
+				break;
+			case OsEventTypeList.SYSTEM_EXIT_EVENT:
+			case OsEventTypeList.ABNORMAL_EXIT_EVENT:
+				voice?.stop({ clearError: true });
+				closeMic();
+				break;
+		}
+	});
+}
+
+// ------------------------------------------------------------------ once a second
+
+let lastFrames = 0;
+setInterval(() => {
+	const now = Date.now();
+	const fps = mic.frames - lastFrames;
+	lastFrames = mic.frames;
+	const calling = callState === "live" || callState === "connecting";
+	// the Even app can stop delivering the mic (a notification, Even AI, a reconnect of the
+	// glasses) without telling us; the lock test showed reopening brings it back
+	if (bridge && calling && micOn && now - Math.max(mic.lastFrameAt, micOpenedAt) > MIC_SILENT_MS) {
+		micRestarts++;
+		micOpenedAt = now;
+		void bridge.audioControl(false).then(() => openMic(), () => openMic());
+	}
+	diag.mic = `${fps}/s, ${mic.frames} frames, ${mic.dropped} dropped, ${micRestarts} restarts; roles self ${mic.roles.self} other ${mic.roles.other} unknown ${mic.roles.unknown}`;
+	diag.net = `${netUp ? "up" : "down"} (${netDetail})`;
+	diag.call = `${callState}${callDetail ? ` ${callDetail}` : ""}`;
+	diag.bridge = bridge ? "Even app" : "none (browser: phone mic)";
+	diagEl.textContent = Object.entries(diag)
+		.map(([k, v]) => `${k}: ${v}`)
+		.join("\n");
+	render();
+}, 1000);
+
+// ------------------------------------------------------------------ phone UI
+
+$("call").addEventListener("click", toggleCall);
+$("hush").addEventListener("click", hush);
+$("save").addEventListener("click", () => {
+	void (async () => {
+		server = serverIn.value.trim() || DEFAULT_SERVER;
+		token = tokenIn.value.trim();
+		mic.selfOnly = selfOnlyIn.checked;
+		await save("server", server);
+		await save("token", token);
+		await save("selfOnly", mic.selfOnly ? "1" : "");
+		setup();
+	})();
+});
+selfOnlyIn.addEventListener("change", () => {
+	mic.selfOnly = selfOnlyIn.checked;
+});
+
+server = (await load("server")) || DEFAULT_SERVER;
+token = await load("token");
+mic.selfOnly = (await load("selfOnly")) === "1";
+serverIn.value = server;
+tokenIn.value = token;
+selfOnlyIn.checked = mic.selfOnly;
+await createPage();
+setup();
