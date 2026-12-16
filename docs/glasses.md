@@ -21,7 +21,7 @@ Legend: ✅ means verified in code or official docs. ⚠️ means inferred and n
 
 | | Surface | ASR (who hears you) | Even app stays? | What we get | Effort |
 |---|---|---|---|---|---|
-| A | **Even AI "Custom Agent"**: a chat-completions URL set in the Even app | Even's cloud (Soniox/Qwen) ✅; text goes phone → our URL directly, not via Even's backend ✅ | yes | "Hey Even …" / long-press → super, reply as auto-scrolling text; no streaming, history, push or approvals | ~150 lines |
+| A | **Even AI "Custom Agent"**: a chat-completions URL set in the Even app | Even's cloud (Soniox/Qwen) ✅; text goes phone → our URL directly, not via Even's backend ✅ | yes | "Hey Even …" / long-press → super, reply as auto-scrolling text; no streaming, history or push | ~150 lines |
 | B | **Even Terminal API** implemented by pi-super (Even's native terminal UX) | Even's cloud ⚠️ | yes | Even-designed session picker, streaming text, Allow/Deny on the ring, questions; undocumented contract, changed 0.8→0.20 in months | ~500–800 lines |
 | C | **Even Hub plugin**: our web app in the Even app's WebView | **ours**: raw 16 kHz PCM from the glasses mic ✅ | yes | full control of display (text/list/image, in-place updates) and input (tap/double/swipe/long-press start+release, per temple/ring) ✅; WebSocket to pi-super | ~500–800 + ~150 server |
 | D | **Enterprise SDK** in pi-super's Android wrapper (Kotlin, beta) | ours ✅ | **no**: one app holds the glasses at a time ✅ | everything, including glasses audio into the existing Telecom call path; we lose Even's notifications, dashboard and nav unless we rebuild them | medium–large; per-serial licence, 3 free |
@@ -30,41 +30,48 @@ Legend: ✅ means verified in code or official docs. ⚠️ means inferred and n
 ## OcuClaw
 
 OcuClaw is surface **C** plus **A**: an Even Hub app with a Node relay over Tailscale.
-"Hey Even" requests are hijacked into its session while the app is open.
-Its app is closed source and its host repos have no licence, so use it for ideas only. Ideas worth taking (details in `community.md`):
-- **Hold-then-glide reading:** a page stays put while you read, then glides at sentence ends keeping two rows; rows you've read dim.
-- **A glasses-channel prompt:** no tables or code fences, plus optional pacing tags.
-- **Approval explainer:** a cheap model writes ≤120 chars that must name the risk and are rejected if they contain reassuring words ("safe", "just").
-- **Stale-tap protection:** a tap older than N seconds only re-confirms, never acts.
-- **15 s grace period** before showing an agent that's blocked on another surface.
-- **Acknowledged pushes**, replayed on reconnect.
-- **Tap during a reply** queues your next voice take.
-- **Long-press push-to-talk.**
+Its app is closed source and its host repos have no licence, so use it for ideas only. The ones that fit pi-super:
+- **Pacing long text.** The display shows only a few lines. Instead of auto-scrolling at a fixed speed, the screen holds still, then moves on at a sentence end, keeping the last two lines for context.
+- **Tap during a reply** = "I'm about to say something": the next utterance is queued as a follow-up.
+- **Long-press = push-to-talk.**
+- **Pushes that must be seen.** When a pi finishes, the glasses get a message, and it is re-sent after a reconnect until you tap it away. Nothing is lost while the phone was in a tunnel.
+- **"Hey Even" hijack.** OcuClaw is also the Custom Agent. When a request comes in while its own app is open on the glasses, it puts the request into its own conversation and answers Even AI with only "Answering in OcuClaw".
 
-Closest open (MIT) relatives: G2C/tmuxor, muxway-glasses-even, g2-crossbar, claude-fleet, cc-g2.
-`lallenlowe/even-terminal-pi` (no licence) and `even-better` (MIT, which mirrors existing panes over the Even Terminal API) are the B precedents.
+(Its permission-approval tricks are left out: pi has no approval prompts.)
+
+Closest open (MIT) relatives: G2C/tmuxor, muxway-glasses-even, g2-crossbar, claude-fleet.
+`even-better` (MIT) mirrors existing panes over the Even Terminal API (B).
+
+## "Hey Even" and the plugin
+A plugin can't hook the "Hey Even" wake word. That word is detected on the glasses and always opens Even AI.
+Plugins have no wake-word or gesture launch ("AI skills are coming", says Even). Two ways around it:
+1. **Hijack, as OcuClaw does.** pi-super is the Custom Agent (A, now built). When the plugin is open, the server puts the request into the plugin's session, and Even AI just says "answering in pi-super".
+   The price is that the utterance itself has gone through Even's ASR (Soniox). Keep it short: "Hey Even, super", and the plugin takes the mic from there.
+2. **Our own wake word inside the plugin.** While the plugin is open it keeps the glasses mic on and spots e.g. "super, …" on our side (in the plugin or on the server).
+   Nothing goes to Even. It costs battery, and it means streaming the mic to our server (or running a tiny keyword model in the WebView).
 
 ## Recommendation
 
-**Primary: C, an Even Hub plugin as a "glasses surface" of pi-super.**
-It is the only option that keeps the Even app working (notifications etc.) *and* keeps your voice out of Even's ASR.
-It reuses pi-super's server, super and PaneChat; the plugin is just one more thin client.
-Build it in two stages:
-1. **Display and input only.** Super's live transcript and status, the window list with pane titles, approvals and pushes; tap and ring to page, hush and confirm.
-   The call itself stays in the existing Android wrapper, so audio routing, headset buttons and the Telecom call are unchanged.
-   The glasses are a second screen for the call you already have.
-2. **Glasses mic.** Glasses PCM goes over a WebSocket to pi-super, which feeds it to the voice backend server-side.
-   The plugin WebView can't hand audio to the wrapper's call (Android audio is per-UID; see `android.md`). So voice would move from browser WebRTC to a server-side realtime session, with reply audio played either by the plugin (media, not a call) or by the wrapper.
-   This stage is gated on a hardware test (below).
+**v1: C, an Even Hub plugin, with the glasses mic.**
+It is the only option that keeps the Even app working (notifications etc.) *and* keeps your voice out of Even's ASR. It is one more thin client of pi-super's server, super and PaneChat.
+- **Mic → pi-super.** Long-press push-to-talk to start (later: our own wake word). Glasses PCM goes over a WebSocket.
+  The plugin WebView can't hand audio to the Android wrapper's call (audio is per-UID; see `android.md`). So glasses voice runs server-side: either dictation into super, or a server-side realtime session.
+  Spoken replies come out of the phone (the plugin's web audio). The glasses always show the text.
+- **Display.** Super's replies, paced. The window list with pane titles and what each pi is doing. Pushes when a pi finishes or wants you.
+- **Input.** Tap/swipe to page and pick a window, double tap to hush, ring as a remote.
+- Whether it survives a locked phone decides how far this goes; see the hardware tests.
 
-**Cheap side door: A, Custom Agent.** It's an evening's work: `GET /v1/models` plus `POST /v1/chat/completions`, with a token mapped to super or to a pane.
-That gives "Hey Even, ask super what the muaddib agent is doing" from anywhere, with no app open.
-The cost is that Soniox hears that utterance. Keep it opt-in and clearly labelled.
+**Done: A, the Custom Agent side door.** `pi-super --glasses` prints a URL and token for Even app → Even AI → Agent configuration → Custom agent.
+"Hey Even, what's the muaddib agent doing?" then reaches super from anywhere, with no app open.
+- Each utterance becomes a `[glasses]` turn for super. The meta prompt's "Glasses" section asks for short plain text and no `speak`.
+- The glasses wait about 30 s and accept nothing pushed later. So after ~24 s the reply is super's first line ("asked the muaddib session to run the tests"), and the real answer comes with the next glasses reply as "Earlier: …".
+- Its own token, Bearer only, opens nothing but `/v1/*`. `--glasses-off` revokes it on a running server.
+- Even's ASR hears the utterance. The text then goes phone → pi-super directly, not via Even's servers.
 
 **Fallback / endgame: D, the Enterprise SDK in the wrapper.** Move to D if the plugin can't survive a locked phone, or once we rebuild the Even cloud pieces anyway (see privacy.md's inventory).
 The glasses mic then feeds the real call, with no Even app or account. Notifications and dashboard become ours to rebuild.
 
-**Skip B.** It gives Even's ASR plus an undocumented, fast-moving contract, and C gives better UX control.
+**Skip B.** It brings Even's ASR plus an undocumented, fast-moving contract, and C gives better UX control.
 
 ## Hardware tests that decide it (in this order)
 1. Does a **beta-channel** Hub plugin (`evenhub pack/upload/promote --to beta`; QR dev builds die on lock ✅) keep the mic and WebSocket alive for 10+ min with the phone locked and the glasses display asleep?
@@ -74,7 +81,7 @@ The glasses mic then feeds the real call, with no Even app or account. Notificat
 5. For D only: how smoothly can the glasses be handed between the Even app and our app?
 
 ## Server-side pieces C needs regardless
-- A **device token** auth path. The Even WebView can't do passkeys. Scope it to the glasses' capabilities, same idea as `--pair`.
+- A **device token** auth path, because the Even WebView can't do passkeys. Same idea as the glasses token.
 - CORS for the plugin origin.
-- A glasses WebSocket carrying a compact super/pane event stream: status lines, final answers chunked for 2000-char text boxes, approvals, pushes with ack and replay.
-- A **glasses-channel prompt variant** for super's text answers (short, no code or tables), separate from the voice prompt.
+- A glasses WebSocket: mic PCM up; a compact super/pane event stream down (reply text chunked for 2000-char text boxes, window states, pushes with ack and replay).
+- The glasses prompt section (done for A) reused for plugin turns.

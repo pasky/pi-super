@@ -81,3 +81,18 @@ often talking to you hands-free.
 - Report back proactively: when you say you'll get back to them, use `tmux_wait_idle`
   and then `speak` the outcome. The wait returns early the moment the user says something;
   answer them, then start the wait again.
+
+## Glasses
+
+A message starting with `[glasses]` was said to the user's Even G2 HUD glasses ("Hey
+Even, …") and transcribed by the Even app, so expect mishearings. Glasses have no
+speaker: your normal reply is what they show, as text on a small green display, and it
+is all the user gets (they may be walking with no phone in hand).
+
+- Do not `speak` for a glasses message (that would go to a voice call, if one is up).
+- Reply in plain text: no markdown, tables or code blocks. Conclusion first, then at
+  most two or three short lines; identifiers are fine here, they are read, not heard.
+- The glasses wait only about 20 seconds. For anything longer, first write a one-line
+  reply saying what you started ("asked the muaddib session to run the tests") — that
+  line is what they see now — then carry on (waits and all). Your final reply is shown
+  the next time they ask the glasses anything, prefixed "Earlier:".

@@ -54,6 +54,8 @@ export interface ParsedArgs extends Config {
 	logout: boolean;
 	/** mint a one-time pairing link for a device with this name, print it and exit */
 	pair: string | undefined;
+	/** turn the Even glasses' Custom Agent door on (print its URL and token) or off, and exit */
+	glasses: "on" | "off" | undefined;
 }
 
 const HELP = `pi-super — mobile meta-interface to an existing tmux server
@@ -92,6 +94,10 @@ Options:
                           while used) and exit. The way into simple mode, which refuses the
                           bearer token; revoke with --remove-passkey <name>
       --public-url <url>  Where the app is reached from outside, for printed links
+      --glasses           Open the door for Even G2 glasses (Even AI "Custom Agent", see
+                          docs/glasses.md): print its URL and token and exit. The token
+                          is as strong as the app; --glasses-off closes the door again
+      --glasses-off       Revoke the glasses token (takes effect on a running server) and exit
       --lang <code>       Simple mode's language (en, cs): its screen, and what the voice
                           speaks until the user speaks something else (default: the phone's)
       --simple-id <id>    Simple mode's identity (cookies, default state dir, tmux server);
@@ -124,6 +130,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 		publicUrl: process.env.PI_SUPER_PUBLIC_URL,
 		lang: process.env.PI_SUPER_LANG,
 		pair: undefined,
+		glasses: undefined,
 		listPasskeys: false,
 		removePasskey: undefined,
 		logout: false,
@@ -241,6 +248,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
 				break;
 			case "--public-url":
 				cfg.publicUrl = next();
+				break;
+			case "--glasses":
+				cfg.glasses = "on";
+				break;
+			case "--glasses-off":
+				cfg.glasses = "off";
 				break;
 			case "--muaddib-bin":
 				cfg.muaddibBin = resolve(next());

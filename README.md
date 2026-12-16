@@ -151,6 +151,7 @@ Options:
       --url               Print the access URL and exit
       --simple <dir>      Simple mode: voice-only chat, super confined to <dir>
       --muaddib <home>    Simple mode with a muaddib child (that MUADDIB_HOME) as the brain
+      --glasses           Print the Custom Agent URL + token for Even G2 glasses; --glasses-off revokes
 ```
 
 The meta agent runs without your global pi extensions, except those listed in
@@ -163,6 +164,15 @@ Optionally, you can also install a thin Android native app wrapper - it will
 give a call-like treatment to the voice chat (it'll keep working with the
 screen off and talk through your handsfree).  Ask your Pi to walk you through
 the setup.
+
+### Even G2 glasses
+
+`pi-super --glasses` prints a URL and token to paste into the Even app (Even AI → Agent
+configuration → Custom agent). "Hey Even, what is the muaddib agent doing?" then goes to
+super, and its answer shows on the glasses. Even's own cloud speech recognition hears
+the question. A long job answers with what super started, and the result arrives with
+your next glasses question. The token is as strong as the app; `--glasses-off` revokes
+it. Plans for a proper glasses client (our own mic and display): [docs/glasses.md](docs/glasses.md).
 
 ### Exposure and passkeys
 

@@ -7,6 +7,7 @@ import { compressBody, compressedFile, compressible, encodingHeaders, negotiate 
 import { type Config, simpleSlug } from "./config.js";
 import { buildVocabulary, dictationInstructions } from "./dictation.js";
 import { readPeek } from "./files.js";
+import { completion, GlassesBridge, lastUserText, readGlassesToken } from "./glasses.js";
 import { type ChatAgent, type ChatItem, MetaAgent } from "./meta.js";
 import { MuaddibAgent } from "./muaddib.js";
 import { PaneChat } from "./pane-chat.js";
@@ -125,6 +126,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			});
 
 	const prompts = new PromptLog(cfg.stateDir);
+	const glasses = new GlassesBridge(meta);
 	/** prompt ids handed to the agent whose turn has not settled yet */
 	let owed: string[] = [];
 	/** ids surfaced into the chat but not yet in front of any client (see reportUnanswered) */
@@ -356,6 +358,11 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		// it is protected by the bearer token (enrolment) or by the challenge (login).
 		if (url.pathname.startsWith("/api/auth/")) {
 			await handleAuth(req, res, url);
+			return;
+		}
+
+		if (url.pathname === "/v1/models" || url.pathname === "/v1/chat/completions") {
+			await handleGlasses(req, res, url);
 			return;
 		}
 
@@ -624,6 +631,59 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			default:
 				sendJson(res, 404, { error: "not found" });
 		}
+	}
+
+	/**
+	 * Even AI's Custom Agent (glasses.ts): an OpenAI-shaped door for the Even app, which
+	 * can do neither passkeys nor cookies. It has its own token, sent only as a bearer header,
+	 * and only exists while that token does (`--glasses`), so turning it off reaches a
+	 * running server at once.
+	 */
+	async function handleGlasses(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+		const glassesToken = simple || !cfg.metaEnabled ? undefined : readGlassesToken(cfg.stateDir);
+		if (!glassesToken) {
+			sendJson(res, 404, { error: "not found" });
+			return;
+		}
+		const auth = req.headers.authorization;
+		const got = auth?.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+		if (!tokenEquals(got, glassesToken)) {
+			if (!rateLimit(req.socket.remoteAddress ?? "?")) {
+				sendJson(res, 429, { error: "too many attempts, wait a minute" });
+				return;
+			}
+			log(`glasses: bad token from ${clientIp(req)}`);
+			sendJson(res, 401, { error: { message: "unauthorized", type: "invalid_request_error" } });
+			return;
+		}
+		const route = `${req.method} ${url.pathname}`;
+		if (route === "GET /v1/models") {
+			sendJson(res, 200, { object: "list", data: [{ id: "super", object: "model", created: 0, owned_by: "pi-super" }] });
+			return;
+		}
+		if (route !== "POST /v1/chat/completions") {
+			sendJson(res, 405, { error: "method not allowed" });
+			return;
+		}
+		let body: unknown;
+		try {
+			body = JSON.parse((await readBody(req, 256 * 1024)).toString("utf8") || "{}");
+		} catch {
+			sendJson(res, 400, { error: { message: "bad json", type: "invalid_request_error" } });
+			return;
+		}
+		const text = lastUserText(body);
+		if (!text) {
+			sendJson(res, 200, completion("I didn't catch that."));
+			return;
+		}
+		log(`glasses: ${clientIp(req)} prompt${meta.state.busy ? " (busy, steering)" : ""}: ${preview(text)}`);
+		const reply = await glasses.ask(text, (message) => {
+			owed.push(prompts.record(text, "glasses"));
+			meta.prompt(message);
+		});
+		log(`glasses: reply: ${preview(reply)}`);
+		sendJson(res, 200, completion(reply));
 	}
 
 	async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {

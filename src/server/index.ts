@@ -4,6 +4,7 @@ import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureToken } from "./auth.js";
+import { ensureGlassesToken, removeGlassesToken } from "./glasses.js";
 import { defaultClientDir, defaultMetaDir, helpText, migrateLegacyStateDir, parseArgs } from "./config.js";
 import { createServer } from "./server.js";
 import { Tmux } from "./tmux.js";
@@ -52,6 +53,28 @@ async function main(): Promise<void> {
 			`${base}/${code}\n` +
 				`# or open ${base}/ and type ${code}\n` +
 				`# one device, once, within 24 hours: it then stays signed in as "${args.pair}"\n`,
+		);
+		return;
+	}
+
+	if (args.glasses === "off") {
+		process.stdout.write(removeGlassesToken(args.stateDir) ? "glasses token revoked\n" : "the glasses door was already closed\n");
+		return;
+	}
+	if (args.glasses === "on") {
+		if (args.simpleProject) {
+			process.stderr.write("pi-super: --glasses is for the full pi-super, not simple mode\n");
+			process.exit(2);
+		}
+		const glassesToken = ensureGlassesToken(args.stateDir);
+		const base = (args.publicUrl ?? `http://${args.host}:${args.port}`).replace(/\/+$/, "");
+		process.stdout.write(
+			`Even app → Even AI → Agent configuration → Custom agent:\n` +
+				`  URL:   ${base}/v1/chat/completions\n` +
+				`  Token: ${glassesToken}\n` +
+				`# The phone must reach that URL: https for a hostname (e.g. tailscale serve), plain\n` +
+				`# http only to a LAN or 100.x Tailscale IP. What you say is transcribed by Even's\n` +
+				`# cloud ASR before it reaches super. Revoke with --glasses-off.\n`,
 		);
 		return;
 	}

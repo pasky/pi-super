@@ -1221,3 +1221,105 @@ test("compressedFile round-trips, follows a rebuild, leaves tiny files alone", a
 	writeFileSync(join(dir, "m.json"), "{}");
 	assert.deepEqual(await compressedFile(join(dir, "m.json"), "br"), { body: Buffer.from("{}"), encoding: "identity" });
 });
+
+// --- Even glasses (Custom Agent) ------------------------------------------
+
+test("glasses: a quick turn is answered in full, a slow one now with its first line and later with its answer", async () => {
+	const { EventEmitter } = await import("node:events");
+	const { GlassesBridge } = await import("../dist/server/glasses.js");
+	const agent = Object.assign(new EventEmitter(), { transcript: [{ kind: "user", id: 7, text: "old" }] });
+	let id = 7;
+	const say = (text) => {
+		const item = { kind: "assistant", id: ++id, text, done: true };
+		agent.transcript.push(item);
+		agent.emit("item", item);
+	};
+	const bridge = new GlassesBridge(agent, 50);
+	const sent = [];
+
+	const quick = bridge.ask("how many windows?", (m) => {
+		sent.push(m);
+		setImmediate(() => {
+			say("Twelve windows, three pis busy.");
+			agent.emit("settled");
+		});
+	});
+	assert.equal(await quick, "Twelve windows, three pis busy.");
+	assert.deepEqual(sent, ["[glasses] how many windows?"]);
+
+	// a long job: the first line is what the glasses get now, the answer comes with the next ask
+	const slow = await bridge.ask("run the tests", () => setImmediate(() => say("Asked the muaddib session to run the tests.")));
+	assert.match(slow, /^Asked the muaddib session to run the tests\. \(Still working/);
+	say("Tests pass: 212 green.");
+	agent.emit("settled");
+	const next = bridge.ask("anything new?", () => setImmediate(() => (say("Nothing else."), agent.emit("settled"))));
+	assert.equal(await next, "Earlier: Tests pass: 212 green.\n\nNow: Nothing else.");
+	assert.equal(agent.listenerCount("settled"), 0, "no request keeps listening once answered");
+});
+
+test("glasses: the Custom Agent door needs its own token and answers in OpenAI shape", async () => {
+	const dir = tempDir("pi-super-glasses-");
+	const fakePi = join(dir, "fake-pi.mjs");
+	writeFileSync(
+		fakePi,
+		`process.stdin.setEncoding("utf8");
+let buf = "";
+const say = (ev) => process.stdout.write(JSON.stringify(ev) + "\\n");
+process.stdin.on("data", (chunk) => {
+	buf += chunk;
+	let i;
+	while ((i = buf.indexOf("\\n")) >= 0) {
+		const cmd = JSON.parse(buf.slice(0, i));
+		buf = buf.slice(i + 1);
+		if (cmd.type !== "prompt") continue;
+		say({ type: "agent_start" });
+		say({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "heard: " + cmd.message } });
+		say({ type: "agent_settled" });
+	}
+});
+setInterval(() => {}, 1000);
+`,
+	);
+	const shim = join(dir, "pi");
+	writeFileSync(shim, `#!/bin/sh\nexec ${process.execPath} ${fakePi}\n`, { mode: 0o755 });
+	const { createServer } = await import("../dist/server/server.js");
+	const { ensureGlassesToken, removeGlassesToken } = await import("../dist/server/glasses.js");
+	const cfg = {
+		...parseArgs(["--state-dir", join(dir, "state")]),
+		clientDir: dir,
+		metaDir: join(import.meta.dirname, "..", "src", "meta"),
+		piBin: shim,
+	};
+	mkdirSync(cfg.stateDir, { recursive: true });
+	const server = createServer(cfg, "x".repeat(43));
+	await new Promise((resolve) => server.http.listen(0, "127.0.0.1", resolve));
+	const base = `http://127.0.0.1:${server.http.address().port}`;
+	const call = (path, token, body) =>
+		fetch(base + path, {
+			method: body ? "POST" : "GET",
+			headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
+			body: body && JSON.stringify(body),
+		});
+	try {
+		assert.equal((await call("/v1/models", "x".repeat(43))).status, 404, "closed until --glasses, even to the app token");
+		const token = ensureGlassesToken(cfg.stateDir);
+		assert.equal((await call("/v1/models", "x".repeat(43))).status, 401, "the app token is not the glasses token");
+		assert.equal((await call(`/v1/models?token=${token}`)).status, 401, "a bearer header only");
+		assert.equal((await call("/api/state", token)).status, 401, "the glasses token opens nothing else");
+		const models = await call("/v1/models", token);
+		assert.equal(models.status, 200);
+		assert.equal((await models.json()).object, "list");
+		const res = await call("/v1/chat/completions", token, {
+			model: "openclaw",
+			messages: [{ role: "user", content: "what is the muaddib agent doing" }],
+		});
+		assert.equal(res.status, 200);
+		assert.match(res.headers.get("content-type"), /^application\/json/);
+		const reply = await res.json();
+		assert.equal(reply.choices[0].message.content, "heard: [glasses] what is the muaddib agent doing");
+		removeGlassesToken(cfg.stateDir);
+		assert.equal((await call("/v1/models", token)).status, 404, "--glasses-off reaches a running server");
+	} finally {
+		await server.close();
+	}
+});
