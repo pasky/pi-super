@@ -180,9 +180,10 @@ it; widgets have no custom actions.
 - `evenhub pack` validates the widget files.
 
 **Untested on the hardware:** how the card actually looks on the Dashboard (margins, whether
-all ten lines show), and whether Even's Portal and app accept the POST form. The docs
-recommend GET with compatibility fields for uploads. If the POST form fails, switch the
-manifest to `GET` with `query` and accept `?token=` on this one route.
+all ten lines show), and whether the Even app's POST mapping delivers the token. The Portal
+accepted the POST form on upload (0.3.0, promoted to beta 2026-12-16), although the docs
+recommend GET. If the app's POST fails, switch the manifest to `GET` with `query` and accept
+`?token=` on this one route.
 
 **Releasing a new loader** (only for `shell/`, the widget included, or `app.json` changes; the app itself ships with
 the server). Bump `version` in `glasses/app.json`. Then, in `glasses/`, run
