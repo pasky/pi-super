@@ -17,6 +17,100 @@ Research reports are in [`glasses/`](glasses):
 
 Legend: ✅ means verified in code or official docs. ⚠️ means inferred and not yet tried on hardware.
 
+## v1: the pi-super plugin (built, surface C)
+
+[`glasses/`](../glasses) is an Even Hub plugin, `dev.pasky.pisuper`. It makes a voice call
+with super, heard through the **glasses mic**, and shows the conversation on the glasses.
+The call is the PWA's own `src/client/voice.ts` (WebRTC to gpt-live, the offer proxied by
+pi-super, the work delegated to super), imported rather than copied. The only differences
+are where the microphone and the credential come from. Replies play from the phone (or
+whatever it is connected to).
+
+**Install**
+1. Server: the plugin needs the routes from this change, so the live pi-super must run it
+   (`npm run build && systemctl --user restart pi-super`).
+2. `pi-super --glasses` prints the token. It is the same token as the Custom Agent's (A),
+   so an existing one is printed again, not replaced. `--glasses-off` revokes both.
+3. Accept the beta-tester invitation email from Even Realities. Then in the Even app:
+   **Me → Beta tester → pi-super → Install**, and allow the microphone.
+4. Open pi-super (glasses menu or the app). On the phone page, paste the token, leave the
+   server at `https://machine.taila84aa1.ts.net`, and press **Save and reconnect**. The token
+   is kept with `bridge.setLocalStorage` and is not in the package. The phone needs
+   Tailscale on.
+5. Optional: make pi-super the glasses' long-press action (Settings → Gesture
+   Customization).
+
+**Gestures (glasses or ring)**
+- **Long press**: start the call, or hang up.
+- **Tap**: hush (super stops talking; the same as the app's hush button).
+- **Double tap**: exit, after the Even app's confirmation (`shutDownPageContainer(1)`).
+
+The phone page has the same Call/Hush buttons, the server and token fields, and a
+diagnostics block: mic frames/s, restarts, the socket, the call, and whether reply audio plays.
+
+**The glasses screen.** The first line is the call (`● LIVE`, `◌ calling`, `○ hold to call`,
+`✕ error`), plus `super working` / the running tool, or `server …` when the socket is down.
+Below it is the newest of the conversation that fits ten lines:
+- `you:` what the call heard;
+- `>` super's spoken ack/final;
+- `~` its spoken status;
+- `super:` its written reply.
+
+A written reply replaces the closing spoken line of the same turn. An entry too long for
+the screen shows its end. The screen is redrawn at most every 150 ms.
+
+**Server side.** The glasses token opens a door of its own, next to the Custom Agent's
+`/v1/*`:
+- `GET /api/glasses/voice/config` and `POST /api/glasses/voice/offer` take only
+  `Authorization: Bearer`, never a cookie. They send `Access-Control-Allow-Origin: *` and
+  answer the OPTIONS preflight. `?target=` (direct mode) and `?mode=dictation` are refused.
+- `/ws/glasses` is super's chat socket. The token rides in the subprotocol list
+  (`pi-super-glasses`, `bearer.<token>`), because a browser cannot set headers on a WebSocket.
+  On it the plugin may only `prompt` super (text only), `abort`, log voice transcripts and
+  `ping`. Direct mode, `/new`, start/stop, and being the screen `client_show` moves are all
+  refused.
+- The terminal, panes, files, uploads, `/api/state` and the app's own routes stay behind
+  the passkey. `tests/unit.test.mjs` checks this.
+- `--glasses-off` closes the door, and open glasses sockets within 15 s.
+- The journal logs the plugin's `Origin`, which Even does not document.
+
+**Robustness.**
+- The chat socket reconnects with backoff and pings every 20 s; one silent for 30 s is
+  dropped and redialled. Prompts said while it is down are queued.
+- The glasses mic is reopened when no PCM arrives for 3 s during a call.
+- The voice call has voice.ts's own ICE-disconnect grace and redial.
+
+**Tested (no hardware):**
+- unit tests: token scoping, PCM decoding and scheduling into the stream, socket reconnect,
+  screen fitting;
+- `node tests/glasses-e2e.mjs`: the real plugin in headless Chrome on a separate origin,
+  against a throwaway `--auth passkey --glasses` server, with real gpt-live and real super.
+  A fake Even bridge (`tests/lib/fake-even-sdk.js`) feeds piper-spoken PCM exactly as the
+  glasses do (1600 B every 50 ms) and presses the buttons. The call hears the question from
+  the PCM, super's answer reaches the glasses screen, and hush, a stalled-mic restart,
+  hang-up and exit all work.
+
+**Known gaps, untested on the hardware:**
+- The real Even WebView: mic PCM into WebRTC, and the reply `<audio>` element autoplaying
+  without a gesture. The lock test only showed Web Audio beeps; if the element is refused,
+  the plugin routes the reply through Web Audio and the diagnostics say so.
+- WebRTC media itself goes from the phone to OpenAI's servers, not through the Even
+  whitelist. Whether the Even app lets it through is unknown.
+- **Echo.** The glasses mic has no echo cancellation against the phone's loudspeaker, so
+  super may hear itself and cut itself off. Earbuds, or a quieter phone, avoid it. The
+  phone page has an "only my voice" switch, which silences frames the Even app marks as
+  another speaker (`speakerRole`, untried); its diagnostics count what the app reports.
+- The network whitelist in `app.json` names only `machine.taila84aa1.ts.net`. Another
+  server needs a rebuilt package.
+- Long replies show only their end; there is no paging yet (OcuClaw-style pacing).
+- No window list, no pushes, no wake word: v1 is the call and the conversation.
+- With a placeholder icon, it stays a private beta.
+
+**Releasing a new build.** Bump `version` in `glasses/app.json`. Then, in `glasses/`, run
+`npm install && npm run pack` and
+`npx evenhub upload pisuper-glasses.ehpk -m "<changes>"`, then
+`npx evenhub promote <version> --to beta`. The CLI there is logged in as pasky.
+
 ## The five surfaces
 
 | | Surface | ASR (who hears you) | Even app stays? | What we get | Effort |
@@ -87,7 +181,7 @@ The glasses mic then feeds the real call, with no Even app or account. Notificat
 5. For D only: how smoothly can the glasses be handed between the Even app and our app?
 
 ## Server-side pieces C needs regardless
-- A **device token** auth path, because the Even WebView can't do passkeys. Same idea as the glasses token.
-- CORS for the plugin origin.
+- ✅ (v1) A **device token** auth path, because the Even WebView can't do passkeys. Same idea as the glasses token.
+- ✅ (v1) CORS for the plugin origin.
 - A glasses WebSocket: mic PCM up; a compact super/pane event stream down (reply text chunked for 2000-char text boxes, window states, pushes with ack and replay).
 - The glasses prompt section (done for A) reused for plugin turns.

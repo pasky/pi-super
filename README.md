@@ -172,7 +172,9 @@ configuration → Custom agent). "Hey Even, what is the muaddib agent doing?" th
 super, and its answer shows on the glasses. Even's own cloud speech recognition hears
 the question. A long job answers with what super started, and the result arrives with
 your next glasses question. The token is as strong as the app; `--glasses-off` revokes
-it. Plans for a proper glasses client (our own mic and display): [docs/glasses.md](docs/glasses.md).
+it. The pi-super Even Hub plugin ([`glasses/`](glasses), v1) is the proper client: a voice
+call with super on the glasses' own mic, with the conversation on the display — same token,
+see [docs/glasses.md](docs/glasses.md).
 
 ### Exposure and passkeys
 

@@ -78,6 +78,7 @@ async function main(): Promise<void> {
 				`# The token is as strong as the app (super runs commands): keep it on https,\n` +
 				`# e.g. tailscale serve (the Even app refuses plain http to a hostname anyway).\n` +
 				`# What you say is transcribed by Even's cloud ASR before it reaches super.\n` +
+				`# The pi-super Even Hub plugin (glasses/, our own mic) takes the same token.\n` +
 				`# Revoke with --glasses-off.\n`,
 		);
 		return;
