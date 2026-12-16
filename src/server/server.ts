@@ -1386,7 +1386,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				target: direct?.target ? { window: direct.target.window, label: direct.target.label, cwd: direct.target.cwd } : null,
 				build: clientBuild(),
 			});
-			if (direct) return;
+			// the glasses have no room for system notes, so they are no screen the prompts reached
+			if (direct || glasses) return;
 			// the recovered prompts have now reached a screen; stop carrying them
 			if (unread.length > 0) {
 				prompts.answered(unread);
@@ -1510,7 +1511,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					// reached the agent: the phone shows the chat, but when nothing comes
 					// back there is no way to tell "never sent" from "agent wedged".
 					log(`meta ws: ${ip} prompt${meta.state.busy ? " (busy, steering)" : ""}: ${preview(text)}`);
-					const images = msg.images as Array<{ data: string; mimeType: string }> | undefined;
+					// the glasses send words; an image would be an upload by another name
+					const images = glasses ? undefined : (msg.images as Array<{ data: string; mimeType: string }> | undefined);
 					// on disk before the agent gets it: a turn that wedges must not take the
 					// user's words down with it (see PromptLog)
 					owed.push(prompts.record(text, String(msg.source ?? "chat"), images?.length ? { images: images.length } : undefined));

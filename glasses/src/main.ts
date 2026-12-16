@@ -44,11 +44,15 @@ const selfOnlyIn = $<HTMLInputElement>("selfonly");
 
 // ------------------------------------------------------------------ the bridge
 
-/** In a plain browser (development) there is no Even app: the phone's own mic then stands in. */
-const bridge: EvenAppBridge | undefined = await Promise.race([
-	waitForEvenAppBridge(),
-	new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 2500)),
-]);
+/**
+ * In a plain browser (development) there is no Even app: the phone's own mic then stands in.
+ * In an Android WebView (the Even app) the bridge is waited for however long it takes —
+ * giving up there would quietly put the call on the phone's mic.
+ */
+const inWebView = /; wv\)/.test(navigator.userAgent);
+const bridge: EvenAppBridge | undefined = inWebView
+	? await waitForEvenAppBridge()
+	: await Promise.race([waitForEvenAppBridge(), new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 2500))]);
 
 async function load(key: string): Promise<string> {
 	if (bridge) return (await bridge.getLocalStorage(key).catch(() => "")) ?? "";
@@ -91,7 +95,9 @@ async function flush(): Promise<void> {
 	sending = true;
 	sent = text;
 	try {
-		await bridge.textContainerUpgrade(new TextContainerUpgrade({ containerID: 1, containerName: "hud", content: text }));
+		const ok = await bridge.textContainerUpgrade(new TextContainerUpgrade({ containerID: 1, containerName: "hud", content: text }));
+		// not drawn: the next render must try again rather than think it is on screen
+		if (!ok) sent = "";
 	} catch {
 		sent = "";
 	} finally {
@@ -157,8 +163,11 @@ async function openMic(): Promise<void> {
 	if (!bridge) return;
 	micOpenedAt = Date.now();
 	micOn = true;
-	await bridge.audioControl(true, AudioInputSource.Glasses);
+	const ok = await bridge.audioControl(true, AudioInputSource.Glasses).catch((err: unknown) => String(err));
+	diag.micOpen = `${String(ok)} at ${new Date().toLocaleTimeString()}`;
 }
+
+const calling = (): boolean => callState === "live" || callState === "connecting";
 
 function closeMic(): void {
 	mic.close();
@@ -324,13 +333,14 @@ setInterval(() => {
 	const now = Date.now();
 	const fps = mic.frames - lastFrames;
 	lastFrames = mic.frames;
-	const calling = callState === "live" || callState === "connecting";
 	// the Even app can stop delivering the mic (a notification, Even AI, a reconnect of the
 	// glasses) without telling us; the lock test showed reopening brings it back
-	if (bridge && calling && micOn && now - Math.max(mic.lastFrameAt, micOpenedAt) > MIC_SILENT_MS) {
+	if (bridge && calling() && micOn && now - Math.max(mic.lastFrameAt, micOpenedAt) > MIC_SILENT_MS) {
 		micRestarts++;
 		micOpenedAt = now;
-		void bridge.audioControl(false).then(() => openMic(), () => openMic());
+		// unless the call ended while the mic was being closed
+		const reopen = () => (calling() && micOn ? openMic() : undefined);
+		void bridge.audioControl(false).then(reopen, reopen);
 	}
 	diag.mic = `${fps}/s, ${mic.frames} frames, ${mic.dropped} dropped, ${micRestarts} restarts; roles self ${mic.roles.self} other ${mic.roles.other} unknown ${mic.roles.unknown}`;
 	diag.net = `${netUp ? "up" : "down"} (${netDetail})`;
