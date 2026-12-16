@@ -1,0 +1,17 @@
+{
+  "package_id": "dev.pasky.g2locktest",
+  "edition": "202601",
+  "name": "G2 lock test",
+  "version": "0.1.0",
+  "min_sdk_version": "0.0.16",
+  "entrypoint": "index.html",
+  "permissions": [
+    { "name": "g2-microphone", "desc": "Streams the glasses mic to your own test receiver to see whether capture survives a locked phone." },
+    {
+      "name": "network",
+      "desc": "Sends the audio and heartbeats to your own receiver on your tailnet.",
+      "whitelist": ["https://machine.taila84aa1.ts.net:8443", "wss://machine.taila84aa1.ts.net:8443"]
+    }
+  ],
+  "supported_languages": ["en"]
+}
