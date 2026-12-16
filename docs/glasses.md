@@ -26,9 +26,15 @@ pi-super, the work delegated to super), imported rather than copied. The only di
 are where the microphone and the credential come from. Replies play from the phone (or
 whatever it is connected to).
 
+**The installed plugin is only a loader** (`glasses/shell/index.html`). On every launch it fetches
+the app, page and code, from the pi-super server at `/glasses/`. `npm run build` builds it into
+`dist/glasses`, and the server serves it with CORS `*`: it is code, no secrets, like the app bundle
+a login page gets. So the glasses app updates with the server: rebuild and restart, then reopen the
+plugin. Only a change to the loader itself or to `app.json` (permissions, whitelist) needs a new
+Even Hub build and a reinstall.
+
 **Install**
-1. Server: the plugin needs the routes from this change, so the live pi-super must run it
-   (`npm run build && systemctl --user restart pi-super`).
+1. Server: a current pi-super, built with `npm run build` (which also builds the glasses app).
 2. `pi-super --glasses` prints the token. It is the same token as the Custom Agent's (A),
    so an existing one is printed again, not replaced. `--glasses-off` revokes both.
 3. Accept the beta-tester invitation email from Even Realities. Then in the Even app:
@@ -80,6 +86,13 @@ the screen shows its end. The screen is redrawn at most every 150 ms.
 - The glasses mic is reopened when no PCM arrives for 3 s during a call.
 - The voice call has voice.ts's own ICE-disconnect grace and redial.
 
+**On pasky's G2 (2026-12-16):** calls connect, and the glasses mic reaches gpt-live through
+WebRTC inside the Even WebView. Reply audio plays from the phone ("reply: playing"). Super's replies show on the
+glasses. **"Only my voice" is what makes it work with the phone on loudspeaker.** With it off,
+super's own voice and background noise reach the call, and nothing the user says gets through.
+With it on, about 80% of the frames were tagged "other" and the call worked. A call takes
+about a second to open, most likely the SDP round trip to OpenAI and the ICE connect.
+
 **Tested (no hardware):**
 - unit tests: token scoping, PCM decoding and scheduling into the stream, socket reconnect,
   screen fitting;
@@ -91,22 +104,17 @@ the screen shows its end. The screen is redrawn at most every 150 ms.
   hang-up and exit all work.
 
 **Known gaps, untested on the hardware:**
-- The real Even WebView: mic PCM into WebRTC, and the reply `<audio>` element autoplaying
-  without a gesture. The lock test only showed Web Audio beeps; if the element is refused,
-  the plugin routes the reply through Web Audio and the diagnostics say so.
-- WebRTC media itself goes from the phone to OpenAI's servers, not through the Even
-  whitelist. Whether the Even app lets it through is unknown.
-- **Echo.** The glasses mic has no echo cancellation against the phone's loudspeaker, so
-  super may hear itself and cut itself off. Earbuds, or a quieter phone, avoid it. The
-  phone page has an "only my voice" switch, which silences frames the Even app marks as
-  another speaker (`speakerRole`, untried); its diagnostics count what the app reports.
-- The network whitelist in `app.json` names only `machine.taila84aa1.ts.net`. Another
-  server needs a rebuilt package.
+- **Echo.** The glasses mic has no echo cancellation against the phone's loudspeaker. Keep
+  "only my voice" on. It is off by default; it should probably be on.
+- A whole call with the phone locked (the lock test only covered the mic and socket).
+- The network whitelist in `app.json` and the loader's default server name only
+  `machine.taila84aa1.ts.net`. Another server needs a rebuilt package.
 - Long replies show only their end; there is no paging yet (OcuClaw-style pacing).
 - No window list, no pushes, no wake word: v1 is the call and the conversation.
 - With a placeholder icon, it stays a private beta.
 
-**Releasing a new build.** Bump `version` in `glasses/app.json`. Then, in `glasses/`, run
+**Releasing a new loader** (only for `shell/` or `app.json` changes; the app itself ships with
+the server). Bump `version` in `glasses/app.json`. Then, in `glasses/`, run
 `npm install && npm run pack` and
 `npx evenhub upload pisuper-glasses.ehpk -m "<changes>"`, then
 `npx evenhub promote <version> --to beta`. The CLI there is logged in as pasky.
