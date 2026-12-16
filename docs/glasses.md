@@ -57,7 +57,7 @@ article 17948162341391). So "long-press → pi-super is listening" needs no Even
 
 **v1: C, an Even Hub plugin, with the glasses mic.**
 It is the only option that keeps the Even app working (notifications etc.) *and* keeps your voice out of Even's ASR. It is one more thin client of pi-super's server, super and PaneChat.
-- **Mic → pi-super.** The long-press gesture opens the plugin listening; inside it, long-press is push-to-talk (later: our own wake word). Glasses PCM goes over a WebSocket.
+- **Mic → pi-super.** The long-press gesture opens the plugin listening; inside it, long-press is push-to-talk (later: our own wake word).
   Today the phone's mic goes straight from the browser to gpt-live over WebRTC.
   The glasses mic arrives instead as raw sound samples inside the plugin, which runs in the *Even* app, not in our wrapper. That means:
   - The wrapper's phone-call features (headset button, car, real call audio routing) don't apply to glasses voice.
