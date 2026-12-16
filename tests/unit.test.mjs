@@ -1499,3 +1499,58 @@ setInterval(() => {}, 1000);
 		await server.close();
 	}
 });
+
+test("replies to the restart nudge are marked internal, live and rehydrated; the user's are not", async () => {
+	const dir = tempDir("pi-super-nudge-");
+	const sessions = join(dir, "sessions");
+	mkdirSync(sessions, { recursive: true });
+	const nudge = "[pi-super] The pi-super server restarted and resumed your session. If you had unfinished business";
+	const msg = (role, text) => JSON.stringify({ type: "message", message: { role, content: [{ type: "text", text }] } });
+	writeFileSync(
+		join(sessions, "s.jsonl"),
+		[JSON.stringify({ type: "session" }), msg("user", "how are things"), msg("assistant", "Fine."), msg("user", nudge), msg("assistant", "All quiet.")].join("\n") + "\n",
+	);
+	const fakePi = join(dir, "fake-pi.mjs");
+	writeFileSync(
+		fakePi,
+		`process.stdin.setEncoding("utf8");
+let buf = "";
+const say = (ev) => process.stdout.write(JSON.stringify(ev) + "\\n");
+process.stdin.on("data", (chunk) => {
+	buf += chunk;
+	let i;
+	while ((i = buf.indexOf("\\n")) >= 0) {
+		const cmd = JSON.parse(buf.slice(0, i));
+		buf = buf.slice(i + 1);
+		if (cmd.type !== "prompt") continue;
+		say({ type: "agent_start" });
+		say({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: cmd.message.startsWith("[pi-super]") ? "Nothing pending." : "Twelve." } });
+		say({ type: "agent_settled" });
+	}
+});
+setInterval(() => {}, 1000);
+`,
+	);
+	const shim = join(dir, "pi");
+	writeFileSync(shim, `#!/bin/sh\nexec ${process.execPath} ${fakePi}\n`, { mode: 0o755 });
+	const { MetaAgent } = await import("../dist/server/meta.js");
+	const meta = new MetaAgent({ metaDir: join(import.meta.dirname, "..", "src", "meta"), socketArgs: [], piBin: shim, sessionDir: sessions });
+	const settled = () => new Promise((resolve) => meta.once("settled", resolve));
+	try {
+		let done = settled();
+		meta.start(); // resumes s.jsonl and nudges
+		await done;
+		done = settled();
+		meta.prompt("how many windows?");
+		await done;
+		const replies = meta.transcript.filter((i) => i.kind === "assistant").map((i) => [i.text, i.internal === true]);
+		assert.deepEqual(replies, [
+			["Fine.", false],
+			["All quiet.", true],
+			["Nothing pending.", true],
+			["Twelve.", false],
+		]);
+	} finally {
+		await meta.stop();
+	}
+});

@@ -68,6 +68,8 @@ export class Hud {
 		const text = item.text ?? "";
 		switch (item.kind) {
 			case "assistant":
+				// "all quiet, nothing pending" after each server restart: not news
+				if (item.internal) return undefined;
 				return { key: `m${item.id}`, tag: "super: ", text, role: "reply" };
 			case "speak":
 				return { key: `m${item.id}`, tag: item.speech === "status" ? "~ " : "> ", text, ...(item.speech === "final" ? { role: "spoken" } : {}) };

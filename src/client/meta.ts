@@ -14,6 +14,8 @@ export interface ChatItem {
 	error?: boolean;
 	done?: boolean;
 	speech?: "ack" | "status" | "final";
+	/** an assistant reply to pi-super's own restart nudge, not to the user */
+	internal?: boolean;
 }
 
 export interface MetaState {

@@ -103,7 +103,8 @@ const RESUME_NUDGE = `${INTERNAL_PROMPT} The pi-super server restarted and resum
 
 export type ChatItem =
 	| { kind: "user"; id: number; text: string }
-	| { kind: "assistant"; id: number; text: string; done: boolean }
+	/** internal: super answering pi-super's own nudge after a restart, not the user */
+	| { kind: "assistant"; id: number; text: string; done: boolean; internal?: boolean }
 	| { kind: "tool"; id: number; name: string; args: unknown; result?: string; error?: boolean }
 	| { kind: "speak"; id: number; text: string; speech: "ack" | "status" | "final" }
 	| { kind: "system"; id: number; text: string }
@@ -172,6 +173,12 @@ export class MetaAgent extends EventEmitter implements ChatAgent {
 	private compactingSince = 0;
 	/** next start() must not resume: the user asked for a clean slate */
 	private freshStart = false;
+	/**
+	 * The turn in flight answers the resume nudge, not the user. Every server restart (a
+	 * deploy is one) adds such a reply, "all quiet, nothing pending": the glasses, ten lines
+	 * of screen, must not fill up with them.
+	 */
+	private internalTurn = false;
 
 	constructor(private readonly opts: MetaOptions) {
 		super();
@@ -311,6 +318,7 @@ export class MetaAgent extends EventEmitter implements ChatAgent {
 		if (resuming && !this.nudged) {
 			this.nudged = true;
 			this.turnPending = true;
+			this.internalTurn = true;
 			this.write({ type: "prompt", message: RESUME_NUDGE });
 		}
 	}
@@ -319,6 +327,8 @@ export class MetaAgent extends EventEmitter implements ChatAgent {
 	private rehydrate(file: string): void {
 		try {
 			const items: ChatItem[] = [];
+			/** the assistant messages that follow answer the resume nudge */
+			let nudged = false;
 			for (const line of readFileSync(file, "utf8").split("\n")) {
 				try {
 					if (!line.trim()) continue;
@@ -342,9 +352,11 @@ export class MetaAgent extends EventEmitter implements ChatAgent {
 									.map((c) => c.text)
 									.join("\n")
 					).trim();
+					// a prefix: the nudge's wording may have changed since that session was written
+					if (role === "user") nudged = text.startsWith(`${INTERNAL_PROMPT} The pi-super server restarted`);
 					if (text.startsWith(INTERNAL_PROMPT)) continue;
 					if (text && role === "user") items.push({ kind: "user", id: ++this.nextId, text });
-					else if (text) items.push({ kind: "assistant", id: ++this.nextId, text, done: true });
+					else if (text) items.push({ kind: "assistant", id: ++this.nextId, text, done: true, ...(nudged ? { internal: true } : {}) });
 					// What super said out loud is half the conversation, and in simple mode the only
 					// half of super's side that is on screen: a restart must not erase it.
 					if (role !== "assistant" || typeof content === "string") continue;
@@ -366,6 +378,7 @@ export class MetaAgent extends EventEmitter implements ChatAgent {
 
 	private resetTurnState(): void {
 		this.busy = false;
+		this.internalTurn = false;
 		// A dead or restarted child has no turn in flight. Leaving these set made an idle
 		// agent look permanently mid-turn, which the stall watchdog would then "rescue"
 		// once per cooldown, forever.
@@ -581,6 +594,7 @@ export class MetaAgent extends EventEmitter implements ChatAgent {
 			case "agent_settled":
 				this.busy = false;
 				this.turnPending = false;
+				this.internalTurn = false;
 				this.lastPrompt = undefined;
 				// whatever the user asked has now been answered; the prompt log can let it go
 				this.emit("settled");
@@ -610,7 +624,7 @@ export class MetaAgent extends EventEmitter implements ChatAgent {
 				const delta = ev.assistantMessageEvent as { type?: string; delta?: string } | undefined;
 				if (delta?.type !== "text_delta" || !delta.delta) break;
 				if (!this.assistant || this.assistant.kind !== "assistant" || this.assistant.done) {
-					this.assistant = { kind: "assistant", id: ++this.nextId, text: "", done: false };
+					this.assistant = { kind: "assistant", id: ++this.nextId, text: "", done: false, ...(this.internalTurn ? { internal: true } : {}) };
 					this.transcript.push(this.assistant);
 				}
 				this.assistant.text += delta.delta;
@@ -674,6 +688,8 @@ export class MetaAgent extends EventEmitter implements ChatAgent {
 	/** Send a user turn. While busy we steer, so voice/chat input is never dropped. */
 	prompt(message: string, images?: Array<{ data: string; mimeType: string }>): void {
 		if (!this.running) this.start();
+		// a user turn steered into the nudge's: what follows answers the user
+		this.internalTurn = false;
 		this.push({ kind: "user", id: 0, text: message });
 		const cmd: Record<string, unknown> = { type: "prompt", message };
 		if (images?.length) cmd.images = images.map((i) => ({ type: "image", data: i.data, mimeType: i.mimeType }));

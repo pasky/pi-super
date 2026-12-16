@@ -30,6 +30,8 @@ import { GlassesMic, type SpeakerRole } from "./pcm.js";
  * pi-super server, so the server it came from is the one to talk to.
  */
 const FALLBACK_SERVER = "https://machine.taila84aa1.ts.net";
+/** ms since the plugin was launched (the loader's page load) until this code ran */
+const codeAt = performance.now();
 const DEFAULT_SERVER = new URL(import.meta.url).protocol === "https:" ? new URL(import.meta.url).origin : FALLBACK_SERVER;
 /** one full-screen text container: 576×288, 4 px padding, 27 px lines */
 const SCREEN = { width: 576, height: 288, padding: 4 };
@@ -127,6 +129,8 @@ async function createPage(): Promise<void> {
 	});
 	const created = await bridge.createStartUpPageContainer(new CreateStartUpPageContainer({ containerTotalNum: 1, textObject: [screen] }));
 	diag.page = `created ${String(created)}`;
+	// where a slow start goes: fetching the code (loader → here) or the rest (bridge, page)
+	diag.boot = `code ${(codeAt / 1000).toFixed(1)} s, page ${(performance.now() / 1000).toFixed(1)} s after launch`;
 	pageUp = true;
 	render();
 }
