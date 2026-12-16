@@ -220,6 +220,8 @@ function setup(): void {
 	};
 	m.onItem = (item) => {
 		if (item.kind === "tool") tool = item.result === undefined ? (item.name ?? "") : "";
+		// during a call super's speak() comes back as what the voice actually said (onTranscript)
+		if (item.kind === "speak" && callState !== "idle" && callState !== "error") return;
 		const entry = Hud.fromItem(item);
 		if (entry) hud.upsert(entry);
 		render();
@@ -242,8 +244,11 @@ function setup(): void {
 	};
 	v.onTranscript = (role, text) => {
 		m.logVoice(role, text);
-		// what super's voice says is heard; what it heard is worth seeing (was I understood?)
+		// what it heard is worth seeing (was I understood?), and what the voice said too: the
+		// reply audio may be inaudible (car, wind) or not playing at all. A written reply from
+		// super to the same turn replaces it ("spoken"), the screen is ten lines.
 		if (role === "user") hud.upsert({ key: `v${++captionId}`, tag: "you: ", text, role: "caption" });
+		else hud.upsert({ key: `v${++captionId}`, tag: "super: ", text, role: "spoken" });
 		render();
 	};
 	v.onNotice = (text) => {
