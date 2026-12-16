@@ -11,6 +11,7 @@ Sources (full reports with evidence in [`even-g2-privacy/`](even-g2-privacy)):
 - [`apk.md`](even-g2-privacy/apk.md): static analysis of `com.even.sg` **v2.5.0**, the current Android app. It is Flutter and Jiagu-packed. Strings were pulled from `libapp.so` and the Java side was run through jadx. [`endpoints.txt`](even-g2-privacy/endpoints.txt) lists the 235 backend API paths.
 
 Legend: ✅ means primary evidence (a string or code in the app/firmware, or an official doc). ⚠️ means inference or a secondary source.
+Firmware findings come from community analysis of firmware **2.2.6.10 to 2.3.x**. The G2 ships with 2.5.x by now, and nobody has re-checked the security points (no signature, fixed BLE auth, no required encryption) on it.
 Nothing here has been verified on the wire yet; see "Open questions".
 
 ## Architecture in one picture
@@ -46,25 +47,27 @@ Everything cloud-bound goes through the phone app, so whoever controls the phone
 
 **Where the audio goes** (from the app, v2.5.0)
 - ✅ The glasses send LC3 at 16 kHz in 10 ms frames, 5 frames per BLE packet. The phone decodes it with `liblc3.so`, and the phone's own mic can be used instead.
-- ✅ For speech recognition, **the audio goes straight from the phone to third-party ASR, not through Even's servers**:
-  - **Soniox** is the main provider: `wss://stt-rt.soniox.com/transcribe-websocket/` with Opus uplink; files go to `api.soniox.com`.
+- ⚠️ For speech recognition, **the audio goes straight from the phone to third-party ASR, not through Even's servers**.
+  The provider clients and endpoints are ✅ in the app. Which one gets a given session is decided by remote config (`asr_provider_routing`), so the routing below is inferred until we see it on the wire:
+  - **Soniox** looks like the main provider: `wss://stt-rt.soniox.com/transcribe-websocket/` with Opus uplink; files go to `api.soniox.com`.
   - **Alibaba Qwen ASR** runs in a "dual" mode alongside Soniox. Its URL comes from remote config (`common_qwen_asr_url`).
   - **Tencent** handles Chinese.
   - **Microsoft Azure Speech** is used for Translate (`com.even.translate.azure`).
   - The provider API keys are delivered to the phone through Even's remote config (`common_*_asr_api_key`).
 - ✅ On-device ASR (sherpa-onnx) exists **on iOS only**. The app says: "On-device ASR rollout currently supports iOS only. Android can test Soniox only."
-- ✅ **Raw-audio upload to Even.** Audio is uploaded to Google Cloud Storage through a signed URL from `/v2/g/even_asr/audio_url`.
-  - The server sets the sampling `ratio`.
+- **Raw-audio upload to Even.** ✅ The code uploads audio to Google Cloud Storage through a signed URL from `/v2/g/even_asr/audio_url`.
+  - ⚠️ The server sets a sampling `ratio`. That it uploads only a sampled fraction is inferred from the name.
   - It is gated on both consents: "skip: consent not granted (need usageData && audio)". In the UI these are "Share usage data" → "Include audio recordings".
 - ✅ The policy says raw audio is "deleted immediately following transcription", including by the third-party providers. Exceptions:
   the opt-in sample above, and the mic-test recording you can attach to a problem report.
 
 **What happens to transcripts (text)**
-- ✅ They go to Even's backend:
+- ✅ **While a feature runs**, its text goes to Even's backend:
   - Even AI: `/v2/g/jarvis/chat`, plus sentiment, suggestions and voice-cleanup endpoints.
-  - Conversate: a websocket at `/v2/g/jarvis/conversate/ws`, plus `/insights` and `/sync/upload`.
-  - **The "AI Memory" knowledge base** auto-syncs conversations (`/knowledge-base/conversate/auto-sync`).
-  - Translation history, notes and teleprompter scripts go to cloud backup.
+  - Conversate: a websocket at `/v2/g/jarvis/conversate/ws`, plus `/insights`. ⚠️ That this carries text only is inferred.
+- ✅ **Kept server-side only with separate opt-ins** (each its own toggle):
+  - the "AI Memory" knowledge base, which auto-syncs conversations (`/knowledge-base/conversate/auto-sync`);
+  - cloud backup of Conversate/translation history, notes and teleprompter scripts (`/sync/upload` and friends).
 - ⚠️ The LLM behind Even AI ("EvenLLM") is not identified.
 - ✅ The privacy policy narrows "not used for training": prompt engineering and retrieval are excluded from the term.
 
@@ -72,7 +75,8 @@ Everything cloud-bound goes through the phone app, so whoever controls the phone
 
 **Display**
 - ✅ The glasses render all UI themselves from structured text, widgets and optional 4-bit images sent over BLE.
-  No command to read the screen back is known, and the app has no screenshot or screen-content upload ✅.
+  No command to read the screen back is known. No *automatic* framebuffer or screen-content upload was found in the app.
+  ✅ A problem report can carry screenshots, but only ones you attach yourself (`official.md`).
 - The content shown, however, mostly *originates* in the cloud, or the cloud sees it:
   - AI answers;
   - Conversate cues and summaries;
@@ -86,7 +90,7 @@ Everything cloud-bound goes through the phone app, so whoever controls the phone
 - On Android the app forwards them through a NotificationListener.
 - ⚠️ A debug flag dumps full notification contents into logs, and those logs can be uploaded.
 
-**Calendar** ✅ is synced to the glasses only. No upload was found.
+**Calendar** ⚠️ is synced to the glasses. No upload endpoint for it was found in the app, but Even doesn't document that it stays local.
 
 **Logs and telemetry**
 - ✅ App, glasses and ring logs upload to `/v2/g/filelogs/upload`.
@@ -105,13 +109,14 @@ Everything cloud-bound goes through the phone app, so whoever controls the phone
 
 **Firmware updates**
 - ✅ The app gets updates from `/v2/g/check_firmware` and `cdn.evenreal.co/firmware/<md5>.bin`.
-- ✅ The image is checksum-checked only, without a signature; g2flash flashes patched firmware this way.
+- ✅ (≤ 2.3.x) The image is checksum-checked only, without a signature; g2flash flashes patched firmware this way. ⚠️ Not re-checked on 2.5.x.
 - ⚠️ The decoded app factory-resets glasses whose serial number is blacklisted.
 
 **Store labels vs. policy** ✅ Google Play says "doesn't collect or share any user data", and Apple's label lists only health, location and email.
 Both contradict the privacy policy.
 
 ## BLE attack surface (matters as much as the cloud)
+(As analysed on firmware ≤ 2.3.x; see the note at the top.)
 - ✅ The app-level "auth" is a constant frame, the same for every client.
 - ✅ No GATT characteristic requires encryption. Pairing, when it happens, is Just Works.
 - ✅ The glasses stop advertising while a host is connected.
@@ -124,8 +129,9 @@ Both contradict the privacy policy.
    - turn **off "Share usage data"**: this kills the audio sampling, lowkey_log and most analytics;
    - turn off cloud backup and AI Memory / knowledge-base auto-sync;
    - delete anything already uploaded, because turning backup off doesn't delete it.
-2. Turn off "Hey Even" and the long-press → Even AI binding unless you want them. Use Silent Mode (hold both touchpads for about 1 s)
-   as the mic kill switch.
+2. Turn off "Hey Even" and the long-press → Even AI binding unless you want them.
+   Silent Mode (hold both touchpads for about 1 s) blocks the wake word and touch controls. It is *not* documented as switching the mics off,
+   so it is no kill switch. The only sure one is the charging case.
 3. Leave the phone connected, or put the glasses in the case. Don't leave them out and unconnected (open BLE).
 4. Avoid Conversate/Translate for anything sensitive: the audio goes to Soniox/Azure/Qwen and the text to Even.
 5. Every app update can change all of the above, because the ASR providers are remote-configured.

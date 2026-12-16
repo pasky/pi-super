@@ -43,8 +43,11 @@ Closest open (MIT) relatives: G2C/tmuxor, muxway-glasses-even, g2-crossbar, clau
 `even-better` (MIT) mirrors existing panes over the Even Terminal API (B).
 
 ## "Hey Even" and the plugin
-A plugin can't hook the "Hey Even" wake word. That word is detected on the glasses and always opens Even AI.
-Plugins have no wake-word or gesture launch ("AI skills are coming", says Even). Two ways around it:
+**Launching the plugin:** ✅ since app v2.5.0, an installed Hub plugin can be the custom
+**long-press** action on the glasses or the ring (Settings → Gesture Customization, support
+article 17948162341391). So "long-press → pi-super is listening" needs no Even AI at all.
+
+**The "Hey Even" wake word** is a different matter. It is detected on the glasses and always opens Even AI, and plugins have no wake-word hook. Two ways around it:
 1. **Hijack, as OcuClaw does.** pi-super is the Custom Agent (A, now built). When the plugin is open, the server puts the request into the plugin's session, and Even AI just says "answering in pi-super".
    The price is that the utterance itself has gone through Even's ASR (Soniox). Keep it short: "Hey Even, super", and the plugin takes the mic from there.
 2. **Our own wake word inside the plugin.** While the plugin is open it keeps the glasses mic on and spots e.g. "super, …" on our side (in the plugin or on the server).
@@ -54,7 +57,7 @@ Plugins have no wake-word or gesture launch ("AI skills are coming", says Even).
 
 **v1: C, an Even Hub plugin, with the glasses mic.**
 It is the only option that keeps the Even app working (notifications etc.) *and* keeps your voice out of Even's ASR. It is one more thin client of pi-super's server, super and PaneChat.
-- **Mic → pi-super.** Long-press push-to-talk to start (later: our own wake word). Glasses PCM goes over a WebSocket.
+- **Mic → pi-super.** The long-press gesture opens the plugin listening; inside it, long-press is push-to-talk (later: our own wake word). Glasses PCM goes over a WebSocket.
   The plugin WebView can't hand audio to the Android wrapper's call (audio is per-UID; see `android.md`). So glasses voice runs server-side: either dictation into super, or a server-side realtime session.
   Spoken replies come out of the phone (the plugin's web audio). The glasses always show the text.
 - **Display.** Super's replies, paced. The window list with pane titles and what each pi is doing. Pushes when a pi finishes or wants you.

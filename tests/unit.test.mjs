@@ -1224,37 +1224,84 @@ test("compressedFile round-trips, follows a rebuild, leaves tiny files alone", a
 
 // --- Even glasses (Custom Agent) ------------------------------------------
 
-test("glasses: a quick turn is answered in full, a slow one now with its first line and later with its answer", async () => {
-	const { EventEmitter } = await import("node:events");
+test("glasses: answers follow the real agent's turns — quick, slow, steered, failed, reset", async () => {
+	const dir = tempDir("pi-super-glasses-bridge-");
+	const fakePi = join(dir, "fake-pi.mjs");
+	// one growing assistant item per turn, settled before its last patch: the real shape
+	writeFileSync(
+		fakePi,
+		`process.stdin.setEncoding("utf8");
+let buf = "";
+let busy = false;
+const say = (ev) => process.stdout.write(JSON.stringify(ev) + "\\n");
+const text = (delta) => say({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta } });
+process.stdin.on("data", (chunk) => {
+	buf += chunk;
+	let i;
+	while ((i = buf.indexOf("\\n")) >= 0) {
+		const cmd = JSON.parse(buf.slice(0, i));
+		buf = buf.slice(i + 1);
+		if (cmd.type !== "prompt" || busy) continue; // a steer folds into the turn in flight
+		const m = cmd.message;
+		say({ type: "agent_start" });
+		if (m.includes("slow")) {
+			busy = true;
+			text("Asked muaddib to run the tests.");
+			setTimeout(() => {
+				text(" Tests pass: 212 green.");
+				say({ type: "agent_settled" });
+				busy = false;
+			}, 300);
+		} else if (m.includes("fail")) {
+			say({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "boom" } });
+			say({ type: "agent_settled" });
+		} else {
+			text(m.includes("windows") ? "Twelve windows." : "Nothing else.");
+			say({ type: "agent_settled" });
+		}
+	}
+});
+setInterval(() => {}, 1000);
+`,
+	);
+	const shim = join(dir, "pi");
+	writeFileSync(shim, `#!/bin/sh\nexec ${process.execPath} ${fakePi}\n`, { mode: 0o755 });
+	const { MetaAgent } = await import("../dist/server/meta.js");
 	const { GlassesBridge } = await import("../dist/server/glasses.js");
-	const agent = Object.assign(new EventEmitter(), { transcript: [{ kind: "user", id: 7, text: "old" }] });
-	let id = 7;
-	const say = (text) => {
-		const item = { kind: "assistant", id: ++id, text, done: true };
-		agent.transcript.push(item);
-		agent.emit("item", item);
-	};
-	const bridge = new GlassesBridge(agent, 50);
+	const meta = new MetaAgent({ metaDir: join(import.meta.dirname, "..", "src", "meta"), socketArgs: [], piBin: shim, sessionDir: join(dir, "sessions") });
 	const sent = [];
+	const send = (m) => (sent.push(m), meta.prompt(m));
+	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+	try {
+		const bridge = new GlassesBridge(meta, 150);
+		assert.equal(await bridge.ask("how many windows?", send), "Twelve windows.");
+		assert.equal(sent[0], "[glasses] how many windows?");
 
-	const quick = bridge.ask("how many windows?", (m) => {
-		sent.push(m);
-		setImmediate(() => {
-			say("Twelve windows, three pis busy.");
-			agent.emit("settled");
-		});
-	});
-	assert.equal(await quick, "Twelve windows, three pis busy.");
-	assert.deepEqual(sent, ["[glasses] how many windows?"]);
+		// a long job: its first line now, the rest with the next ask
+		assert.match(await bridge.ask("slow: run the tests", send), /^Asked muaddib to run the tests\. \(Still working/);
+		await sleep(400);
+		assert.equal(await bridge.ask("anything new?", send), "Earlier: Tests pass: 212 green.\n\nNow: Nothing else.");
 
-	// a long job: the first line is what the glasses get now, the answer comes with the next ask
-	const slow = await bridge.ask("run the tests", () => setImmediate(() => say("Asked the muaddib session to run the tests.")));
-	assert.match(slow, /^Asked the muaddib session to run the tests\. \(Still working/);
-	say("Tests pass: 212 green.");
-	agent.emit("settled");
-	const next = bridge.ask("anything new?", () => setImmediate(() => (say("Nothing else."), agent.emit("settled"))));
-	assert.equal(await next, "Earlier: Tests pass: 212 green.\n\nNow: Nothing else.");
-	assert.equal(agent.listenerCount("settled"), 0, "no request keeps listening once answered");
+		// a second utterance mid-turn takes over the rest of that turn, without repeating it
+		const patient = new GlassesBridge(meta, 5000);
+		const first = patient.ask("slow: run the tests", send);
+		await sleep(50);
+		const second = patient.ask("and tell me when done", send);
+		assert.equal(await first, "Asked muaddib to run the tests.");
+		assert.equal(await second, "Tests pass: 212 green.");
+
+		// a dead turn says why instead of "Done."
+		assert.match(await patient.ask("fail please", send), /model call failed: boom/);
+
+		// /new drops what the old conversation still owed the glasses
+		assert.match(await bridge.ask("slow: again", send), /Still working/);
+		meta.newSession();
+		await sleep(400);
+		assert.equal(await bridge.ask("anything new?", send), "Nothing else.");
+		for (const ev of ["speak", "state", "settled", "exit"]) assert.equal(meta.listenerCount(ev), 0, `${ev} listener leaked`);
+	} finally {
+		await meta.stop();
+	}
 });
 
 test("glasses: the Custom Agent door needs its own token and answers in OpenAI shape", async () => {

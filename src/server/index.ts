@@ -62,19 +62,23 @@ async function main(): Promise<void> {
 		return;
 	}
 	if (args.glasses === "on") {
-		if (args.simpleProject) {
-			process.stderr.write("pi-super: --glasses is for the full pi-super, not simple mode\n");
+		if (args.simpleProject || !args.metaEnabled) {
+			process.stderr.write("pi-super: --glasses talks to super: not with simple mode or --no-meta\n");
 			process.exit(2);
 		}
 		const glassesToken = ensureGlassesToken(args.stateDir);
-		const base = (args.publicUrl ?? `http://${args.host}:${args.port}`).replace(/\/+$/, "");
+		// The Even app resolves the URL on the phone: loopback would be the phone itself.
+		const url = args.publicUrl
+			? `${args.publicUrl.replace(/\/+$/, "")}/v1/chat/completions`
+			: "https://<this machine as your phone reaches it, e.g. its tailscale serve name>/v1/chat/completions";
 		process.stdout.write(
 			`Even app → Even AI → Agent configuration → Custom agent:\n` +
-				`  URL:   ${base}/v1/chat/completions\n` +
+				`  URL:   ${url}\n` +
 				`  Token: ${glassesToken}\n` +
-				`# The phone must reach that URL: https for a hostname (e.g. tailscale serve), plain\n` +
-				`# http only to a LAN or 100.x Tailscale IP. What you say is transcribed by Even's\n` +
-				`# cloud ASR before it reaches super. Revoke with --glasses-off.\n`,
+				`# The token is as strong as the app (super runs commands): keep it on https,\n` +
+				`# e.g. tailscale serve (the Even app refuses plain http to a hostname anyway).\n` +
+				`# What you say is transcribed by Even's cloud ASR before it reaches super.\n` +
+				`# Revoke with --glasses-off.\n`,
 		);
 		return;
 	}

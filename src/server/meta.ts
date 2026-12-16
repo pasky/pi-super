@@ -119,7 +119,7 @@ export const VOICE_MERGE_MS = 8000;
 /**
  * What the server needs from whatever answers the user: the pi meta agent below, or in
  * simple mode possibly muaddib (muaddib.ts). Events: item, state, speak, settled, exit,
- * log, and (pi only) clientControl.
+ * log, and (pi only) clientControl and reset.
  */
 export interface ChatAgent extends EventEmitter {
 	readonly transcript: ChatItem[];
@@ -716,6 +716,8 @@ export class MetaAgent extends EventEmitter implements ChatAgent {
 	newSession(): void {
 		this.transcript.length = 0;
 		this.resetTurnState();
+		// whoever is still waiting on the old conversation (glasses.ts) must let go of it
+		this.emit("reset");
 		if (!this.running) {
 			this.freshStart = true;
 			this.start();

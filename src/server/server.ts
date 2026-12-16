@@ -645,13 +645,18 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			sendJson(res, 404, { error: "not found" });
 			return;
 		}
+		// Failures only, in a bucket of their own: guessing must stay slow, but a working
+		// glasses session must not be throttled, nor share a budget with passkey logins.
+		const peer = `glasses:${req.socket.remoteAddress ?? "?"}`;
+		const fails = authHits.get(peer);
+		if (fails && fails.resetAt >= Date.now() && fails.count >= 10) {
+			sendJson(res, 429, { error: { message: "too many failed attempts, wait a minute", type: "rate_limit_error" } });
+			return;
+		}
 		const auth = req.headers.authorization;
 		const got = auth?.startsWith("Bearer ") ? auth.slice(7).trim() : "";
 		if (!tokenEquals(got, glassesToken)) {
-			if (!rateLimit(req.socket.remoteAddress ?? "?")) {
-				sendJson(res, 429, { error: "too many attempts, wait a minute" });
-				return;
-			}
+			rateLimit(peer, 10);
 			log(`glasses: bad token from ${clientIp(req)}`);
 			sendJson(res, 401, { error: { message: "unauthorized", type: "invalid_request_error" } });
 			return;
@@ -1445,6 +1450,8 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			socketAuth.clear();
 			// sockets first: a prompt arriving while the agent winds down would start it again
 			for (const ws of wss.clients) ws.terminate();
+			// answers a glasses request still waiting, or http.close() would wait for it
+			glasses.cancel();
 			await meta.stop();
 			for (const chat of directClients.values()) chat.dispose();
 			directClients.clear();

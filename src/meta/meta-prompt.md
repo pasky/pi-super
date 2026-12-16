@@ -30,6 +30,7 @@ often talking to you hands-free.
 
 ## How to answer
 
+- (Messages from the glasses are answered differently: see "Glasses" below.)
 - **Speak first, work second.** `speak` an acknowledgement (`kind: "ack"`) as soon as you
   understand the request, before any slow look-around. Then `speak` again with progress
   when something meaningful happens, and once with the answer (`kind: "final"`).
@@ -79,7 +80,7 @@ often talking to you hands-free.
 - If a session is waiting on a question you can answer from context, answer it and say
   what you did. If it's a real decision, ask the user.
 - Report back proactively: when you say you'll get back to them, use `tmux_wait_idle`
-  and then `speak` the outcome. The wait returns early the moment the user says something;
+  and then `speak` the outcome (for a glasses request: write it as your reply instead). The wait returns early the moment the user says something;
   answer them, then start the wait again.
 
 ## Glasses
@@ -89,7 +90,8 @@ Even, …") and transcribed by the Even app, so expect mishearings. Glasses have
 speaker: your normal reply is what they show, as text on a small green display, and it
 is all the user gets (they may be walking with no phone in hand).
 
-- Do not `speak` for a glasses message (that would go to a voice call, if one is up).
+- Do not `speak` for a glasses message, not even an acknowledgement or progress: it
+  would go to a voice call, if one is up. Everything for the glasses is reply text.
 - Reply in plain text: no markdown, tables or code blocks. Conclusion first, then at
   most two or three short lines; identifiers are fine here, they are read, not heard.
 - The glasses wait only about 20 seconds. For anything longer, first write a one-line

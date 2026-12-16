@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ChatAgent } from "./meta.js";
 
@@ -27,7 +27,11 @@ export function glassesTokenFile(stateDir: string): string {
 
 export function readGlassesToken(stateDir: string): string | undefined {
 	try {
-		const tok = readFileSync(glassesTokenFile(stateDir), "utf8").trim();
+		const file = glassesTokenFile(stateDir);
+		// a token others could read (or a symlink to one) is not a secret any more
+		const st = lstatSync(file);
+		if (!st.isFile() || (st.mode & 0o077) !== 0) return undefined;
+		const tok = readFileSync(file, "utf8").trim();
 		return tok.length >= 32 ? tok : undefined;
 	} catch {
 		return undefined;
@@ -38,8 +42,10 @@ export function ensureGlassesToken(stateDir: string): string {
 	const existing = readGlassesToken(stateDir);
 	if (existing) return existing;
 	const file = glassesTokenFile(stateDir);
+	// whatever is there was refused by readGlassesToken: replace it, never write through it
+	rmSync(file, { force: true });
 	const tok = randomBytes(32).toString("hex");
-	writeFileSync(file, `${tok}\n`, { mode: 0o600 });
+	writeFileSync(file, `${tok}\n`, { mode: 0o600, flag: "wx" });
 	chmodSync(file, 0o600);
 	return tok;
 }
@@ -80,91 +86,158 @@ export function completion(content: string): Record<string, unknown> {
 	};
 }
 
+/** Where a request starts reading the agent's text: a streamed reply grows in place. */
+interface Mark {
+	/** items after this id are all new */
+	id: number;
+	/** the assistant item still streaming at the time, and how much of it was already there */
+	open?: { id: number; length: number };
+}
+
 /**
  * Turns one glasses utterance into one reply from super.
  *
  * The glasses cannot wait for real work, and nothing can be pushed to them later, so a
- * turn that outlives the reply window answers with super's latest progress, and its real
- * answer is handed over at the start of the next glasses reply ("Hey Even, anything new?").
+ * turn that outlives the reply window answers with what super has written so far, and the
+ * rest is handed over at the start of the next glasses reply ("Hey Even, anything new?").
  */
 export class GlassesBridge {
-	/** answers that arrived after their request had already been given up on */
-	private readonly late: string[] = [];
+	/** text that arrived after its request had already been answered */
+	private late: string[] = [];
 	/** hands the request in flight over to a newer one (see ask) */
 	private supersede: (() => void) | undefined;
+	/** stops a given-up request from collecting forever if its turn never settles */
+	private static readonly LATE_MAX_MS = 30 * 60_000;
 
 	constructor(
 		private readonly agent: ChatAgent,
 		private readonly replyMs = GLASSES_REPLY_MS,
-	) {}
+	) {
+		// a fresh conversation owes the glasses nothing from the old one
+		agent.on("reset", () => {
+			this.supersede?.();
+			this.late = [];
+		});
+	}
+
+	/** The end of everything written so far. */
+	private mark(): Mark {
+		const items = this.agent.transcript;
+		const id = items.reduce((max, i) => Math.max(max, i.id), 0);
+		const last = items.at(-1);
+		return last?.kind === "assistant" && !last.done ? { id, open: { id: last.id, length: last.text.length } } : { id };
+	}
+
+	/**
+	 * Assistant text written since a mark. MetaAgent keeps one assistant item per turn and
+	 * appends to it until the turn settles, so a mark taken mid-turn is an offset into it.
+	 */
+	private textSince(mark: Mark): string {
+		const parts: string[] = [];
+		for (const item of this.agent.transcript) {
+			if (item.kind !== "assistant") continue;
+			if (mark.open && item.id === mark.open.id) parts.push(item.text.slice(mark.open.length));
+			else if (item.id > mark.id) parts.push(item.text);
+		}
+		return parts.join("\n").trim();
+	}
 
 	ask(text: string, send: (message: string) => void): Promise<string> {
 		const agent = this.agent;
-		// A new utterance steers into the turn still in flight, so that turn's answer is this
-		// request's answer now; collecting it for the old one as well would say it twice.
+		// A new utterance steers into the turn still in flight, so the rest of that turn is
+		// this request's answer now; collecting it for the old one as well would say it twice.
 		this.supersede?.();
-		const since = agent.transcript.reduce((max, i) => Math.max(max, i.id), 0);
+		let from = this.mark();
 		let progress = "";
-		// Read from the transcript, not from "item" events: streamed text is emitted
-		// throttled, and the turn's last patch lands after "settled".
-		const answer = (): string => {
-			for (let i = agent.transcript.length - 1; i >= 0; i--) {
-				const item = agent.transcript[i]!;
-				if (item.id <= since) break;
-				if (item.kind === "assistant" && item.text.trim()) return item.text.trim();
-			}
-			return "";
-		};
-		let timedOut = false;
-		/** what the given-up request was answered with, so it is not handed over twice */
-		let shown = "";
+		/** a turn that died: MetaAgent speaks why right after "settled" */
+		let failure = "";
+		let answered = false;
+		let settledEmpty: ReturnType<typeof setTimeout> | undefined;
 		return new Promise<string>((resolve) => {
-			const onSpeak = (speak: { message?: string }) => {
-				if (speak.message) progress = speak.message;
+			const reply = (): string => failure || this.textSince(from) || progress;
+			const answer = (message: string) => {
+				answered = true;
+				resolve(this.withLate(message));
 			};
+			const onSpeak = (speak: { message?: string; kind?: string }) => {
+				if (!speak.message) return;
+				if (settling) failure = speak.message;
+				else progress = speak.message;
+			};
+			// a new turn after an empty settle: ours was queued behind the one that just ended
+			const onState = (state: { busy?: boolean }) => {
+				if (state.busy && settledEmpty) {
+					clearTimeout(settledEmpty);
+					settledEmpty = undefined;
+				}
+			};
+			let settling = false;
 			const detach = () => {
 				agent.off("speak", onSpeak);
-				agent.off("settled", finish);
+				agent.off("state", onState);
+				agent.off("settled", onSettled);
 				agent.off("exit", onExit);
 				clearTimeout(timer);
+				clearTimeout(lateCap);
+				clearTimeout(settledEmpty);
 				if (this.supersede === superseded) this.supersede = undefined;
 			};
 			const finish = () => {
+				const message = reply();
 				detach();
-				const reply = answer() || progress;
-				if (timedOut) {
-					if (reply && reply !== shown) this.late.push(reply);
-					return;
-				}
-				resolve(this.withLate(reply || "Done."));
+				if (!answered) answer(message || "Done.");
+				else if (message) this.late.push(message);
+			};
+			const onSettled = () => {
+				// the failure speech and the turn's last patch both follow "settled" synchronously
+				settling = true;
+				setImmediate(() => {
+					settling = false;
+					if (reply()) return finish();
+					// Nothing written: either a turn with nothing to say, or the end of an older turn
+					// that our prompt only got queued behind. Give the next one a moment to start.
+					clearTimeout(settledEmpty);
+					settledEmpty = setTimeout(finish, 1500);
+				});
 			};
 			const onExit = () => {
 				detach();
-				if (!timedOut) resolve(this.withLate("Super stopped before it could answer. Try again in a moment."));
+				if (!answered) answer("Super stopped before it could answer. Try again in a moment.");
 			};
 			const superseded = () => {
+				const message = reply();
 				detach();
 				// the glasses have moved on (a new "Hey Even" interrupts a reply), but an HTTP
 				// request must still be answered
-				if (!timedOut) resolve(answer() || progress || "On it.");
+				if (!answered) answer(message || "On it.");
+				// what came in since a given-up request's reply is still news for the next one
+				else if (message) this.late.push(message);
 			};
 			this.supersede = superseded;
 			const timer = setTimeout(() => {
 				// keep listening: the answer still comes, just not to this request
-				timedOut = true;
-				shown = answer() || progress;
-				resolve(this.withLate(`${shown || "On it."} (Still working — ask me what's new in a bit.)`));
+				answer(`${reply() || "On it."} (Still working — ask me what's new in a bit.)`);
+				from = this.mark();
+				progress = "";
 			}, this.replyMs);
+			const lateCap = setTimeout(detach, GlassesBridge.LATE_MAX_MS);
+			lateCap.unref?.();
 			agent.on("speak", onSpeak);
-			agent.on("settled", finish);
+			agent.on("state", onState);
+			agent.on("settled", onSettled);
 			agent.on("exit", onExit);
 			try {
 				send(`${GLASSES_TAG} ${text}`);
 			} catch (err) {
 				detach();
-				resolve(`Super is not available: ${String((err as Error).message)}`);
+				answer(`Super is not available: ${String((err as Error).message)}`);
 			}
 		});
+	}
+
+	/** Answer the request in flight, if any (server shutdown). */
+	cancel(): void {
+		this.supersede?.();
 	}
 
 	private withLate(reply: string): string {
