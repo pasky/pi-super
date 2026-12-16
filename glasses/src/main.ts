@@ -325,7 +325,10 @@ if (bridge) {
 				hush();
 				break;
 			case OsEventTypeList.DOUBLE_CLICK_EVENT:
-				void bridge.shutDownPageContainer(1);
+				// 0 = no "exit?" dialog. Even's store review insists on 1 for a root page, but this
+				// plugin is a private beta that never goes through review.
+				voice?.stop({ clearError: true });
+				void bridge.shutDownPageContainer(0);
 				break;
 			case OsEventTypeList.SYSTEM_EXIT_EVENT:
 			case OsEventTypeList.ABNORMAL_EXIT_EVENT:

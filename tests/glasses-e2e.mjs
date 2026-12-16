@@ -224,7 +224,7 @@ async function main() {
 	await c.evaluate(`window.__glasses.fire("LONG_PRESS_EVENT"); 1`);
 	s = await until("long press again: hung up, mic closed", (s) => /hold to call/.test(s.screen.at(-1) ?? "") && !s.micOpen, 10_000);
 	await c.evaluate(`window.__glasses.fire("DOUBLE_CLICK_EVENT"); 1`);
-	s = await until("double tap: exit asked for", (s) => s.calls.some((x) => x[0] === "shutDownPageContainer" && x[1] === 1), 5_000);
+	s = await until("double tap: exit asked for", (s) => s.calls.some((x) => x[0] === "shutDownPageContainer" && x[1] === 0), 5_000);
 
 	const distinct = s.screen.filter((t, i) => t !== s.screen[i - 1]);
 	console.log(`\n=== the glasses showed (${distinct.length} distinct screens; last 8) ===`);

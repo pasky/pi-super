@@ -49,7 +49,7 @@ Even Hub build and a reinstall.
 **Gestures (glasses or ring)**
 - **Long press**: start the call, or hang up.
 - **Tap**: hush (super stops talking; the same as the app's hush button).
-- **Double tap**: exit, after the Even app's confirmation (`shutDownPageContainer(1)`).
+- **Double tap**: exit at once (`shutDownPageContainer(0)`). Even's store review would demand the confirmation dialog (`1`), but this is a private beta.
 
 The phone page has the same Call/Hush buttons, the server and token fields, and a
 diagnostics block: mic frames/s, restarts, the socket, the call, and whether reply audio plays.
