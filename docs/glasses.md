@@ -58,8 +58,11 @@ article 17948162341391). So "long-press → pi-super is listening" needs no Even
 **v1: C, an Even Hub plugin, with the glasses mic.**
 It is the only option that keeps the Even app working (notifications etc.) *and* keeps your voice out of Even's ASR. It is one more thin client of pi-super's server, super and PaneChat.
 - **Mic → pi-super.** The long-press gesture opens the plugin listening; inside it, long-press is push-to-talk (later: our own wake word). Glasses PCM goes over a WebSocket.
-  The plugin WebView can't hand audio to the Android wrapper's call (audio is per-UID; see `android.md`). So glasses voice runs server-side: either dictation into super, or a server-side realtime session.
-  Spoken replies come out of the phone (the plugin's web audio). The glasses always show the text.
+  Today the phone's mic goes straight from the browser to gpt-live over WebRTC.
+  The glasses mic arrives instead as raw sound samples inside the plugin, which runs in the *Even* app, not in our wrapper. That means:
+  - The wrapper's phone-call features (headset button, car, real call audio routing) don't apply to glasses voice.
+  - If the Even WebView has WebRTC (the lock test reports it), the plugin can talk to gpt-live itself, just like the PWA. Otherwise it sends the samples to the pi-super server, which talks to gpt-live for it.
+  - Either way, spoken replies play as ordinary phone audio. The glasses always show the text.
 - **Display.** Super's replies, paced. The window list with pane titles and what each pi is doing. Pushes when a pi finishes or wants you.
 - **Input.** Tap/swipe to page and pick a window, double tap to hush, ring as a remote.
 - Whether it survives a locked phone decides how far this goes; see the hardware tests.
