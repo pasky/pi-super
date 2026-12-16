@@ -7,7 +7,7 @@
     "dev": "vite --host 0.0.0.0",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
-    "pack": "npm run build && evenhub pack app.json dist -o pisuper-glasses.ehpk",
+    "pack": "evenhub pack app.json shell -o pisuper-glasses.ehpk",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

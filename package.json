@@ -32,7 +32,8 @@
     "pi-super": "dist/server/index.js"
   },
   "scripts": {
-    "build": "npm run build:server && npm run build:client",
+    "build": "npm run build:server && npm run build:client && npm run build:glasses",
+    "build:glasses": "[ -d glasses/node_modules ] || npm --prefix glasses ci --silent; cd glasses && npx vite build --outDir ../dist/glasses --emptyOutDir --logLevel warn",
     "build:server": "tsc -p tsconfig.server.json",
     "build:client": "vite build",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.client.json --noEmit",

@@ -18,7 +18,7 @@ root=$(git rev-parse --show-toplevel) || exit 0
 cd "$root" || exit 0
 
 # only code changes matter; docs and screenshots do not need a restart
-if ! git diff-tree --no-commit-id --name-only -r HEAD | grep -qE '^(src/|package(-lock)?\.json|vite\.config\.ts|tsconfig)'; then
+if ! git diff-tree --no-commit-id --name-only -r HEAD | grep -qE '^(src/|glasses/(src|index\.html)|package(-lock)?\.json|vite\.config\.ts|tsconfig)'; then
 	exit 0
 fi
 

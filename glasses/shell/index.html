@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no" />
+		<title>pi-super</title>
+		<style>
+			html, body { margin: 0; background: #232323; color: #e5e5e5; font: 15px/1.4 system-ui, sans-serif; }
+			#shell { padding: 16px; }
+			input { width: 100%; box-sizing: border-box; font: inherit; padding: 6px; margin: 8px 0; }
+		</style>
+	</head>
+	<body>
+		<div id="shell">Loading pi-super…</div>
+		<script type="module">
+			// The installed plugin is only this loader: the app itself (page and code) comes from
+			// the pi-super server on every launch, so it updates with the server rather than through
+			// Even's beta channel. The Even bridge lives in this window, so the loaded code finds it.
+			const KEY = "pisuper.loader.server";
+			const DEFAULT = "https://machine.taila84aa1.ts.net";
+			const server = (localStorage.getItem(KEY) || DEFAULT).replace(/\/+$/, "");
+			const base = `${server}/glasses/`;
+			try {
+				const res = await fetch(base, { cache: "no-store" });
+				if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+				const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+				for (const el of doc.head.querySelectorAll("style")) document.head.append(el);
+				for (const el of doc.head.querySelectorAll('link[rel="stylesheet"]')) {
+					el.href = new URL(el.getAttribute("href"), base).href;
+					document.head.append(el);
+				}
+				const scripts = [...doc.querySelectorAll('script[type="module"][src]')].map((s) => new URL(s.getAttribute("src"), base).href);
+				for (const s of doc.body.querySelectorAll("script")) s.remove();
+				document.body.innerHTML = doc.body.innerHTML;
+				for (const src of scripts) await import(src);
+			} catch (err) {
+				const shell = document.getElementById("shell");
+				shell.innerHTML = "";
+				const p = document.createElement("p");
+				p.textContent = `Can't load pi-super from ${server}: ${err?.message ?? err}. Is Tailscale on? Server URL:`;
+				const input = document.createElement("input");
+				input.value = server;
+				const btn = document.createElement("button");
+				btn.textContent = "Save and retry";
+				btn.onclick = () => {
+					localStorage.setItem(KEY, input.value.trim());
+					location.reload();
+				};
+				shell.append(p, input, btn);
+			}
+		</script>
+	</body>
+</html>

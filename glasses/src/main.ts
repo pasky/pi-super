@@ -25,7 +25,12 @@ import { Hud } from "./hud.js";
 import { createMetaSocket, type GlassesMeta } from "./meta-socket.js";
 import { GlassesMic, type SpeakerRole } from "./pcm.js";
 
-const DEFAULT_SERVER = "https://machine.taila84aa1.ts.net";
+/**
+ * The installed plugin is a loader (shell/index.html) that runs this code straight from the
+ * pi-super server, so the server it came from is the one to talk to.
+ */
+const FALLBACK_SERVER = "https://machine.taila84aa1.ts.net";
+const DEFAULT_SERVER = new URL(import.meta.url).protocol === "https:" ? new URL(import.meta.url).origin : FALLBACK_SERVER;
 /** one full-screen text container: 576×288, 4 px padding, 27 px lines */
 const SCREEN = { width: 576, height: 288, padding: 4 };
 const LINE_PX = 27;

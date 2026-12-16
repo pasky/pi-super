@@ -385,6 +385,10 @@ export function createServer(cfg: Config, token: string): SuperServer {
 			await handleGlassesApi(req, res, url);
 			return;
 		}
+		if ((url.pathname === "/glasses" || url.pathname.startsWith("/glasses/")) && !simple) {
+			await serveGlassesApp(req, res, url.pathname);
+			return;
+		}
 
 		const auth = authenticate(req, url);
 		if (auth.ok && auth.via === "session") {
@@ -953,6 +957,39 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		} catch {
 			return false;
 		}
+	}
+
+	/**
+	 * The glasses plugin's code (glasses/, built into dist/glasses). The installed plugin is
+	 * only a loader that fetches and runs this, so the plugin updates with the server instead
+	 * of through Even's beta channel. Public like the app bundle a login page gets: code, no
+	 * secrets. CORS `*` because the loader runs on the Even WebView's own origin.
+	 */
+	async function serveGlassesApp(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
+		const root = join(cfg.clientDir, "..", "glasses");
+		const rel = normalize(decodeURIComponent(pathname.slice("/glasses".length) || "/")).replace(/^(\.\.[/\\])+/, "");
+		let file = join(root, rel);
+		if (!file.startsWith(root)) {
+			res.writeHead(403).end("forbidden");
+			return;
+		}
+		if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
+		if (!existsSync(file)) {
+			res.writeHead(404, { "content-type": "text/plain", "access-control-allow-origin": "*" });
+			res.end(existsSync(root) ? "not found\n" : "glasses build missing — run `npm run build`\n");
+			return;
+		}
+		const type = MIME[extname(file)] ?? "application/octet-stream";
+		// the page names the hashed bundles, so only the page must never be cached
+		const cache = file.endsWith(".html") ? "no-store" : file.startsWith(join(root, "assets") + "/") ? "max-age=31536000, immutable" : "no-cache";
+		const out = compressible(type) ? await compressedFile(file, negotiate(req.headers["accept-encoding"])) : { encoding: "identity" as const, body: readFileSync(file) };
+		res.writeHead(200, {
+			"content-type": type,
+			"cache-control": cache,
+			"access-control-allow-origin": "*",
+			...encodingHeaders(out.encoding, out.body.length),
+		});
+		res.end(out.body);
 	}
 
 	async function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
