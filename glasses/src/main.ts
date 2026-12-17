@@ -247,7 +247,10 @@ function setup(): void {
 	v.onState = (s, detail) => {
 		callState = s;
 		callDetail = detail ?? "";
-		if (s === "idle" || s === "error") closeMic();
+		if (s === "idle" || s === "error") {
+			closeMic();
+			routeReply(undefined);
+		}
 		if (s === "live") setTimeout(checkReplyAudio, 300);
 		$("call").textContent = s === "idle" || s === "error" ? "Call super" : "Hang up";
 		render();
@@ -326,15 +329,40 @@ function checkReplyAudio(): void {
 	const stream = el.srcObject;
 	el.muted = true;
 	if (el.paused) void el.play().catch(() => {});
-	if (stream !== replyStream) {
-		replySource?.disconnect();
-		replyCtx ??= new AudioContext();
-		replySource = replyCtx.createMediaStreamSource(stream);
-		replySource.connect(replyCtx.destination);
-		replyStream = stream;
-	}
+	if (stream !== replyStream) routeReply(stream);
 	void replyCtx?.resume().catch(() => {});
-	diag.reply = `web audio ${replyCtx?.state ?? "?"}`;
+	diag.reply = `web audio ${replyCtx?.state ?? "?"}${replyRestarts ? `, ${replyRestarts} restarts` : ""}`;
+}
+
+/** A context of its own per stream: one whose output clock stalled is not to be trusted again. */
+function routeReply(stream: MediaStream | undefined): void {
+	replySource?.disconnect();
+	replySource = undefined;
+	void replyCtx?.close().catch(() => {});
+	replyCtx = undefined;
+	replyStream = stream;
+	replyClock = { at: -1, still: 0 };
+	if (!stream) return;
+	replyCtx = new AudioContext();
+	replySource = replyCtx.createMediaStreamSource(stream);
+	replySource.connect(replyCtx.destination);
+}
+
+let replyRestarts = 0;
+/** the reply context's clock at the last check, and for how many checks it has not moved */
+let replyClock = { at: -1, still: 0 };
+/**
+ * A context whose state says "running" but whose clock has stopped (the output device went
+ * away under it, as in the car) plays nothing, ever: rebuild it on the same stream.
+ */
+function watchReply(): void {
+	if (!replyCtx || !replyStream || replyCtx.state !== "running") return;
+	const t = replyCtx.currentTime;
+	replyClock.still = t === replyClock.at ? replyClock.still + 1 : 0;
+	replyClock.at = t;
+	if (replyClock.still < 2) return;
+	replyRestarts++;
+	routeReply(replyStream);
 }
 
 // ------------------------------------------------------------------ glasses events
@@ -403,6 +431,7 @@ setInterval(() => {
 	diag.net = `${netUp ? "up" : "down"} (${netDetail})`;
 	diag.call = `${callState}${callDetail ? ` ${callDetail}` : ""}`;
 	diag.bridge = bridge ? "Even app" : "none (browser: phone mic)";
+	if (calling()) watchReply();
 	// the element must stay muted while Web Audio plays the reply (checkReplyAudio)
 	if (replyStream && voice?.remoteAudio && !voice.remoteAudio.muted && voice.remoteAudio.srcObject === replyStream) voice.remoteAudio.muted = true;
 	diagEl.textContent = Object.entries(diag)
@@ -414,7 +443,9 @@ setInterval(() => {
 			const el = voice?.remoteAudio;
 			meta?.diag({
 				...diag,
-				micCtx: mic.context?.state ?? "none",
+				micPath: mic.mode,
+				micCtx: mic.context ? `${mic.context.state} t=${mic.context.currentTime.toFixed(1)}` : "none",
+				replyCtx: replyCtx ? `${replyCtx.state} t=${replyCtx.currentTime.toFixed(1)}` : "none",
 				replyEl: el
 					? { paused: el.paused, muted: el.muted, volume: el.volume, readyState: el.readyState, t: Math.round(el.currentTime), sinkId: (el as HTMLAudioElement & { sinkId?: string }).sinkId ?? "?" }
 					: "none",

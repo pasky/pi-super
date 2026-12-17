@@ -52,6 +52,10 @@ function fakeContext() {
 		async resume() {
 			ctx.resumed++;
 		},
+		closed: false,
+		async close() {
+			ctx.closed = true;
+		},
 		createMediaStreamDestination() {
 			const track = { readyState: "live", stop() { track.readyState = "ended"; } };
 			return { stream: { getAudioTracks: () => [track], getTracks: () => [track] }, disconnect() {} };
@@ -229,4 +233,49 @@ test("the HUD scrolls back through earlier messages and pages through a long one
 	while (hud.scroll("forward"));
 	assert.ok(hud.render().endsWith("question number 9"));
 	assert.equal(hud.scrolledBack, false);
+});
+
+test("with a track generator the uplink needs no audio clock, and every dial starts fresh", () => {
+	const made = [];
+	const makeGenerator = () => {
+		const g = { track: { kind: "audio", stopped: false }, writes: [], closed: false };
+		made.push(g);
+		return { track: g.track, write: (samples, ts) => g.writes.push({ samples, ts }), close: () => (g.closed = true) };
+	};
+	globalThis.MediaStream ??= class { constructor(tracks) { this.tracks = tracks; } getTracks() { return this.tracks; } getAudioTracks() { return this.tracks; } };
+	const mic = new GlassesMic(() => assert.fail("no AudioContext on the generator path"), makeGenerator);
+	const chunk = s16(...Array.from({ length: 800 }, (_, i) => (i % 2 ? 1000 : -1000)));
+	mic.open();
+	assert.equal(mic.mode, "generator");
+	mic.push(chunk, "self");
+	mic.push(chunk, "self");
+	const [g] = made;
+	assert.equal(g.writes.length, 2);
+	assert.equal(g.writes[0].samples[1], 1000);
+	assert.equal(g.writes[1].ts - g.writes[0].ts, 50_000, "timestamps advance by the audio written");
+	mic.selfOnly = true;
+	mic.push(chunk, "other");
+	assert.ok(g.writes[2].samples.every((x) => x === 0));
+	// a redial closes the old track and starts over
+	mic.open();
+	assert.ok(g.closed);
+	assert.equal(made.length, 2);
+	mic.push(chunk, "self");
+	assert.equal(made[1].writes[0].ts, 0);
+	mic.close();
+	assert.ok(made[1].closed);
+	assert.equal(mic.mode, "none");
+});
+
+test("a redial never reuses the previous dial's (possibly stalled) context", () => {
+	const contexts = [];
+	const mic = new GlassesMic(() => {
+		const { ctx } = fakeContext();
+		contexts.push(ctx);
+		return ctx;
+	}, () => undefined);
+	mic.open();
+	mic.open();
+	assert.equal(contexts.length, 2);
+	assert.ok(contexts[0].closed, "the old one is closed");
 });

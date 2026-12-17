@@ -59,9 +59,58 @@ export class PcmClock {
  */
 export type SpeakerRole = "self" | "other" | "unknown";
 
+/**
+ * A track fed by writing audio frames to it ("breakout box", Chrome 94+). It needs no
+ * AudioContext, so the uplink no longer hangs on the audio *output* clock: in a car on
+ * 2026-12-17 the output stalled mid-reply (every AudioContext's currentTime froze while its
+ * state still said "running"), every mic chunk was then dropped, and only leaving the plugin
+ * brought the mic back.
+ */
+interface TrackWriter {
+	track: MediaStreamTrack;
+	write(samples: Int16Array, timestampUs: number): void;
+	close(): void;
+}
+
+type GeneratorCtor = new (init: { kind: "audio" }) => MediaStreamTrack & { writable: WritableStream };
+type AudioDataCtor = new (init: {
+	format: "s16";
+	sampleRate: number;
+	numberOfChannels: number;
+	numberOfFrames: number;
+	timestamp: number;
+	data: Int16Array;
+}) => unknown;
+
+export function generatorWriter(): TrackWriter | undefined {
+	const g = globalThis as { MediaStreamTrackGenerator?: GeneratorCtor; AudioData?: AudioDataCtor };
+	if (!g.MediaStreamTrackGenerator || !g.AudioData) return undefined;
+	try {
+		const track = new g.MediaStreamTrackGenerator({ kind: "audio" });
+		const writer = track.writable.getWriter();
+		const AudioData = g.AudioData;
+		return {
+			track,
+			write(samples, timestampUs) {
+				const frame = new AudioData({ format: "s16", sampleRate: PCM_RATE, numberOfChannels: 1, numberOfFrames: samples.length, timestamp: timestampUs, data: samples });
+				void writer.write(frame).catch(() => {});
+			},
+			close() {
+				void writer.close().catch(() => {});
+				track.stop();
+			},
+		};
+	} catch {
+		return undefined;
+	}
+}
+
 export class GlassesMic {
 	private ctx: AudioContext | undefined;
 	private dest: MediaStreamAudioDestinationNode | undefined;
+	private gen: TrackWriter | undefined;
+	/** microseconds of audio written to the generator so far, its frames' timestamps */
+	private genUs = 0;
 	private readonly clock = new PcmClock();
 	frames = 0;
 	dropped = 0;
@@ -69,19 +118,33 @@ export class GlassesMic {
 	readonly roles: Record<SpeakerRole, number> = { self: 0, other: 0, unknown: 0 };
 	/** pass only frames the Even app thinks are the wearer's (see SpeakerRole) */
 	selfOnly = false;
+	/** which path the current dial uses, for diagnostics */
+	mode: "generator" | "web audio" | "none" = "none";
 
 	private readonly makeContext: () => AudioContext;
-	constructor(makeContext: () => AudioContext = () => new AudioContext()) {
+	private readonly makeGenerator: () => TrackWriter | undefined;
+	constructor(makeContext: () => AudioContext = () => new AudioContext(), makeGenerator: () => TrackWriter | undefined = generatorWriter) {
 		this.makeContext = makeContext;
+		this.makeGenerator = makeGenerator;
 	}
 
-	/** A fresh stream for one dial; the previous one's tracks stop being fed. */
+	/**
+	 * A fresh stream for one dial. Nothing is reused from the previous dial: a stalled
+	 * context carried over was why hanging up and calling again did not help.
+	 */
 	open(): MediaStream {
-		this.ctx ??= this.makeContext();
-		void this.ctx.resume().catch(() => {});
-		this.dest?.disconnect();
-		this.dest = this.ctx.createMediaStreamDestination();
+		this.close();
 		this.clock.reset();
+		this.gen = this.makeGenerator();
+		if (this.gen) {
+			this.mode = "generator";
+			this.genUs = 0;
+			return new MediaStream([this.gen.track]);
+		}
+		this.mode = "web audio";
+		this.ctx = this.makeContext();
+		void this.ctx.resume().catch(() => {});
+		this.dest = this.ctx.createMediaStreamDestination();
 		return this.dest.stream;
 	}
 
@@ -94,6 +157,18 @@ export class GlassesMic {
 		this.frames++;
 		this.lastFrameAt = Date.now();
 		this.roles[role] = (this.roles[role] ?? 0) + 1;
+		if (this.gen) {
+			const n = pcm.length >> 1;
+			if (n === 0) return;
+			const samples = new Int16Array(n);
+			if (!(this.selfOnly && role === "other")) {
+				const view = new DataView(pcm.buffer, pcm.byteOffset, n * 2);
+				for (let i = 0; i < n; i++) samples[i] = view.getInt16(i * 2, true);
+			}
+			this.gen.write(samples, this.genUs);
+			this.genUs += Math.round((n / PCM_RATE) * 1e6);
+			return;
+		}
 		const ctx = this.ctx;
 		const dest = this.dest;
 		if (!ctx || !dest || dest.stream.getAudioTracks()[0]?.readyState !== "live") return;
@@ -116,8 +191,13 @@ export class GlassesMic {
 	}
 
 	close(): void {
+		this.gen?.close();
+		this.gen = undefined;
 		for (const t of this.dest?.stream.getTracks() ?? []) t.stop();
 		this.dest?.disconnect();
 		this.dest = undefined;
+		void this.ctx?.close().catch(() => {});
+		this.ctx = undefined;
+		this.mode = "none";
 	}
 }
