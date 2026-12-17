@@ -644,6 +644,9 @@ function paneTitle(w: WindowInfo): string {
  * Drag-to-renumber, on a dedicated grip: the row itself is a tap target (select this
  * window), and a long-press-to-drag would make every mis-timed tap feel broken. Pointer
  * events rather than HTML5 drag-and-drop, which does not exist on touch.
+ *
+ * A drop still asks before touching tmux: a grip brushed while scrolling the list once
+ * quietly swapped two windows, and window numbers are muscle memory on the desktop.
  */
 let dragging: string | undefined;
 function startRowDrag(ev: PointerEvent, row: HTMLElement, id: string): void {
@@ -654,6 +657,8 @@ function startRowDrag(ev: PointerEvent, row: HTMLElement, id: string): void {
 	dragging = id;
 	row.classList.add("dragging");
 	let origin = ev.clientY;
+	const startPrev = row.previousElementSibling;
+	const startNext = row.nextElementSibling;
 
 	const move = (e: PointerEvent) => {
 		row.style.transform = `translateY(${e.clientY - origin}px)`;
@@ -683,12 +688,27 @@ function startRowDrag(ev: PointerEvent, row: HTMLElement, id: string): void {
 		dragging = undefined;
 		const prev = row.previousElementSibling as HTMLElement | null;
 		const next = row.nextElementSibling as HTMLElement | null;
+		if (prev === startPrev && next === startNext) {
+			renderWindowList(); // dropped where it was; catch up on updates skipped mid-drag
+			return;
+		}
+		const label = (wid: string) => {
+			const w = state.windows.find((x) => x.id === wid);
+			return w ? `${w.index}: ${w.name}` : wid;
+		};
+		const drop = prev?.dataset.window
+			? { target: prev.dataset.window, where: "after" as const }
+			: next?.dataset.window
+				? { target: next.dataset.window, where: "before" as const }
+				: undefined;
+		if (!drop || !confirm(`Move window ${label(id)} ${drop.where} ${label(drop.target)}?`)) {
+			renderWindowList();
+			return;
+		}
 		// Anchor on a neighbour rather than an index: the list may have changed under us.
 		// A group header carries no window, and the window beyond it is another project's,
 		// so a header on one side means anchoring on the other.
-		if (prev?.dataset.window) send({ t: "moveWindow", window: id, target: prev.dataset.window, where: "after" });
-		else if (next?.dataset.window) send({ t: "moveWindow", window: id, target: next.dataset.window, where: "before" });
-		else renderWindowList();
+		send({ t: "moveWindow", window: id, ...drop });
 	};
 	grip.addEventListener("pointermove", move);
 	grip.addEventListener("pointerup", end);
@@ -777,7 +797,7 @@ function windowRow(w: WindowInfo, root: string): HTMLElement {
 	const grip = document.createElement("div");
 	grip.className = "grip";
 	grip.textContent = "⠿";
-	grip.title = "drag to reorder (renumbers the tmux windows)";
+	grip.title = "drag to reorder (moves the tmux window; asks first)";
 	grip.onpointerdown = (ev) => startRowDrag(ev, row, w.id);
 	const meta = document.createElement("div");
 	meta.className = "meta";

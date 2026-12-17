@@ -1356,7 +1356,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					return;
 				}
 				try {
-					await onControl(term, msg, send, pushWindows);
+					await onControl(term, msg, send, pushWindows, ip);
 				} catch (err) {
 					send({ t: "error", error: String((err as Error).message) });
 				}
@@ -1370,6 +1370,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 		msg: Record<string, unknown>,
 		send: (m: unknown) => void,
 		refresh: () => Promise<void>,
+		ip: string,
 	): Promise<void> {
 		const s = term.sessionName;
 		switch (msg.t) {
@@ -1387,10 +1388,25 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				await tmux.selectWindow(s, String(msg.window));
 				await refresh(); // don't make the tab highlight wait for the next poll
 				return;
-			case "moveWindow":
-				await tmux.moveWindow(s, String(msg.window), String(msg.target), msg.where === "after" ? "after" : "before");
+			case "moveWindow": {
+				// Logged with every index it shifted: a reorder nobody remembers doing is otherwise
+				// untraceable (tmux keeps no history), and the numbers are what got broken.
+				const where = msg.where === "after" ? "after" : "before";
+				const before = await tmux.listWindows(s);
+				await tmux.moveWindow(s, String(msg.window), String(msg.target), where);
+				const after = await tmux.listWindows(s);
+				const was = new Map(before.map((w) => [w.id, w.index]));
+				const named = (id: unknown) => {
+					const w = before.find((x) => x.id === id);
+					return w ? `${w.index}:${w.id}(${w.name} ${w.paneCwd})` : String(id);
+				};
+				const shifted = after
+					.filter((w) => was.has(w.id) && was.get(w.id) !== w.index)
+					.map((w) => `${w.id} ${was.get(w.id)}→${w.index}`);
+				log(`tmux: ${ip} moved window ${named(msg.window)} ${where} ${named(msg.target)}: ${shifted.join(", ") || "no index changed"}`);
 				await refresh();
 				return;
+			}
 			case "newWindow": {
 				const windows = await tmux.listWindows(s);
 				const index = windows.reduce((m, w) => Math.max(m, w.index), -1) + 1;

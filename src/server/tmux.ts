@@ -287,16 +287,19 @@ export class Tmux {
 	}
 
 	/**
-	 * Reorder: put `src` immediately before/after `dst`, then renumber the session 0..n-1.
+	 * Reorder: put `src` immediately before/after `dst`. tmux shifts the windows from there
+	 * up to the next free index by one; everything else keeps its number. The windows are
+	 * shared with the base session, so this reorders them for everyone.
 	 *
-	 * Two commands on purpose — `move-window -r` is not a modifier, it *is* the renumber
-	 * operation, and passing it alongside -s/-t makes tmux renumber and ignore the move.
-	 * The windows are shared with the base session, so this reorders them for everyone.
+	 * No renumbering to 0..n-1 afterwards. `move-window -r` used to follow, but on a grouped
+	 * session (which ours always is) tmux renumbers only that session's own view: the phone
+	 * and the desktop then disagree on the numbers, until the next move syncs the compacted
+	 * view back and renumbers every desktop window at once. The gaps are wanted anyway —
+	 * window numbers are muscle memory on the desktop.
 	 */
 	async moveWindow(session: string, src: string, dst: string, where: "before" | "after"): Promise<void> {
 		if (src === dst) return;
 		await this.run(["move-window", where === "before" ? "-b" : "-a", "-s", `${session}:${src}`, "-t", `${session}:${dst}`]);
-		await this.run(["move-window", "-r", "-t", `=${session}`]);
 	}
 
 	async newWindow(

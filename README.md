@@ -62,7 +62,8 @@ Two ways to work:
 * **Drive it yourself — the terminal** (📖 toggles raw ↔ reader). Your tmux, one tab per
   window, real keys into a real PTY. (Oh, and PgUp/PgDn in Pi actually scroll!) Swipe
   left/right to walk the windows and up/down to page through the terminal; drag windows by
-  the ⠿ grip in the list to reorder — that renumbers them in tmux, for every client.
+  the ⠿ grip in the list to reorder (it asks first) — that moves them in tmux, for every
+  client, and journals what got renumbered (`journalctl --user -u pi-super | grep moved`).
   Tapping a file path an agent printed — in any view — opens the file right there:
   `plot.png` as an image, `src/server/term.ts:88` syntax-highlighted and scrolled to line 88,
   a directory as a listing you can tap your way through (bare names resolve against that

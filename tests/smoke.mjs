@@ -72,14 +72,15 @@ const up = await (
 log("upload:", up.path);
 if (!up.path.endsWith(".png")) throw new Error("upload ext wrong");
 
-// reordering: put the new window first, and check tmux renumbered 0..n-1 for everyone
+// reordering: put the new window first; it takes the first window's index, the rest shift up
 ws.send(JSON.stringify({ t: "moveWindow", window: created.id, target: windows.windows[0].id, where: "before" }));
 await wait(1200);
 const reordered = seen.filter((m) => m.t === "windows").pop().windows;
 log("after move:", reordered.map((w) => `${w.index}:${w.name}`).join(" "));
 if (reordered[0].id !== created.id) throw new Error("moveWindow did not put the window first");
-if (reordered.some((w, i) => w.index !== i)) throw new Error("windows were not renumbered contiguously");
-log("moveWindow + renumber ok");
+if (reordered[0].index !== windows.windows[0].index) throw new Error("moved window did not take the first index");
+if (new Set(reordered.map((w) => w.index)).size !== reordered.length) throw new Error("window indices collide");
+log("moveWindow ok");
 
 // a fresh attach must land on the requested window directly — no flash of somebody else's
 const ws2 = new WebSocket(`${base.replace("http", "ws")}/ws?cols=90&rows=25&mode=ignore&window=${created.id}`, {

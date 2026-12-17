@@ -624,7 +624,9 @@ setInterval(() => {}, 1000);`,
 	log("drawer groups:", JSON.stringify(drawer));
 
 	// drag the last window of window 0's project to the top of that group by its grip, and
-	// let tmux renumber (the drawer is grouped, so "top of the group" is what a user can do)
+	// let tmux renumber (the drawer is grouped, so "top of the group" is what a user can do).
+	// The drop asks first; answer yes, and keep the question to check it was asked.
+	await c.evaluate(`window.confirm = (q) => ((window.__asked = q), true); 1`);
 	const gripBox = await c.evaluate(`(() => {
     const top = document.querySelector('#window-list .wrow[data-window="' + window.piSuper.state.windows[0].id + '"]');
     const rows = [top];
@@ -637,7 +639,9 @@ setInterval(() => {}, 1000);`,
 	await c.drag({ x: gripBox.x, y: gripBox.y }, { x: gripBox.x, y: gripBox.topY }, 20);
 	await wait(1500);
 	const order = await c.evaluate(`window.piSuper.state.windows.map(w => w.index + ":" + w.name).join(" ")`);
-	const reorder = { dragged: gripBox.name, order };
+	// the desktop (base session) must see the very numbers the phone does
+	const desktop = sh("tmux", ["-L", SOCKET, "list-windows", "-t", "=phone", "-F", "#{window_index}:#{window_name}"]).stdout.trim().split("\n").join(" ");
+	const reorder = { dragged: gripBox.name, order, desktop, asked: await c.evaluate(`window.__asked ?? null`) };
 	log("drag-reorder:", JSON.stringify(reorder));
 	await c.shot("04b-drawer-reordered");
 
@@ -846,6 +850,8 @@ setInterval(() => {}, 1000);`,
 		["swipe walks windows and comes back", afterSwipe !== beforeSwipe && backSwipe === beforeSwipe],
 		["swipe up/down pages the terminal", pagedKeys === "PageDown,PageUp"],
 		["dragging a window to the top renumbers it to 0", reorder.order.startsWith("0:agent")],
+		["a drag-reorder asks before moving", /^Move window \d+: agent.* before 0: /.test(reorder.asked ?? "")],
+		["desktop and phone agree on window numbers after a reorder", reorder.desktop === reorder.order],
 		["drawer groups windows by project", drawer.groups.length === 2],
 		["drawer shows agent states", ["agent-working", "agent-done", "agent-idle"].every((b) => drawer.badges.includes(b))],
 		["tabs mark working/done agents", drawer.tabMarks === 2],
