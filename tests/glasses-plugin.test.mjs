@@ -206,3 +206,27 @@ test("super's chat socket on the glasses token reconnects and keeps what was sai
 		wss.close();
 	}
 });
+
+test("the HUD scrolls back through earlier messages and pages through a long one", () => {
+	const hud = new Hud(charBudget(120));
+	hud.status = "● LIVE";
+	for (let i = 1; i <= 8; i++) hud.upsert({ key: `v${i}`, tag: "you: ", text: `question number ${i}`, role: "caption" });
+	hud.upsert({ key: "m1", tag: "super: ", text: `${"long answer words ".repeat(20)}the end.`, role: "reply" });
+	const live = hud.render();
+	assert.ok(live.startsWith("● LIVE") && live.endsWith("the end."), live);
+	// back to the beginning of the long answer, then to earlier questions
+	const seen = [live];
+	while (hud.scroll("back")) seen.push(hud.render());
+	assert.ok(seen.length >= 3, `${seen.length} screens`);
+	assert.match(seen.at(-1), /question number 1\b/);
+	assert.ok(seen.at(-1).startsWith("↑ earlier"), "scrolled back, the head says how to get back");
+	for (const s of seen) assert.ok(s.length <= 120, s);
+	assert.ok(seen.some((s) => s.includes("super: long answer")), "the long answer's first page is reachable");
+	// new text arriving below does not move the view
+	const before = hud.render();
+	hud.upsert({ key: "v9", tag: "you: ", text: "question number 9", role: "caption" });
+	assert.equal(hud.render(), before);
+	while (hud.scroll("forward"));
+	assert.ok(hud.render().endsWith("question number 9"));
+	assert.equal(hud.scrolledBack, false);
+});

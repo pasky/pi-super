@@ -221,7 +221,8 @@ function setup(): void {
 	};
 	m.onInit = (transcript) => {
 		hud.clear();
-		for (const item of transcript.slice(-6)) {
+		// enough history to scroll back through (swipe up)
+		for (const item of transcript.slice(-40)) {
 			const entry = Hud.fromItem(item);
 			if (entry) hud.upsert(entry);
 		}
@@ -256,7 +257,11 @@ function setup(): void {
 		// what it heard is worth seeing (was I understood?), and what the voice said too: the
 		// reply audio may be inaudible (car, wind) or not playing at all. A written reply from
 		// super to the same turn replaces it ("spoken"), the screen is ten lines.
-		if (role === "user") hud.upsert({ key: `v${++captionId}`, tag: "you: ", text, role: "caption" });
+		if (role === "user") {
+			// you said something: the screen follows the conversation again
+			hud.live();
+			hud.upsert({ key: `v${++captionId}`, tag: "you: ", text, role: "caption" });
+		}
 		else hud.upsert({ key: `v${++captionId}`, tag: "super: ", text, role: "spoken" });
 		render();
 	};
@@ -326,7 +331,18 @@ if (bridge) {
 				toggleCall();
 				break;
 			case OsEventTypeList.CLICK_EVENT:
-				hush();
+				// scrolled back, a tap returns to the latest; otherwise it hushes
+				if (hud.scrolledBack) {
+					hud.live();
+					render();
+				} else hush();
+				break;
+			// swipe: back through earlier messages and forward again
+			case OsEventTypeList.SCROLL_TOP_EVENT:
+				if (hud.scroll("back")) render();
+				break;
+			case OsEventTypeList.SCROLL_BOTTOM_EVENT:
+				if (hud.scroll("forward")) render();
 				break;
 			case OsEventTypeList.DOUBLE_CLICK_EVENT:
 				// 0 = no "exit?" dialog. Even's store review insists on 1 for a root page, but this
