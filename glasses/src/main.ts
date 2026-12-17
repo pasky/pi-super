@@ -366,8 +366,26 @@ setInterval(() => {
 	diagEl.textContent = Object.entries(diag)
 		.map(([k, v]) => `${k}: ${v}`)
 		.join("\n");
+	// into the server journal every 5 s while a call is up (and once when it ends)
+	if (calling() || callState !== lastReportedCall) {
+		if (calling() ? ++diagTick % 5 === 0 : true) {
+			const el = voice?.remoteAudio;
+			meta?.diag({
+				...diag,
+				micCtx: mic.context?.state ?? "none",
+				replyEl: el
+					? { paused: el.paused, muted: el.muted, volume: el.volume, readyState: el.readyState, t: Math.round(el.currentTime), sinkId: (el as HTMLAudioElement & { sinkId?: string }).sinkId ?? "?" }
+					: "none",
+				replyTracks: el?.srcObject instanceof MediaStream ? el.srcObject.getAudioTracks().map((t) => `${t.readyState}${t.muted ? " muted" : ""}${t.enabled ? "" : " disabled"}`) : [],
+				visible: document.visibilityState,
+			});
+		}
+		lastReportedCall = callState;
+	}
 	render();
 }, 1000);
+let diagTick = 0;
+let lastReportedCall: VoiceState = "idle";
 
 // ------------------------------------------------------------------ phone UI
 

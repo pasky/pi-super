@@ -1623,6 +1623,13 @@ export function createServer(cfg: Config, token: string): SuperServer {
 				// What the call actually heard and said. Only the journal gets it: without it,
 				// "did that ever reach the agent?" has no answer — prompts are logged, but a turn
 				// the voice model handled (or dropped) itself leaves no trace anywhere.
+				// the glasses plugin's audio state, for debugging a call from a car (glasses only)
+				case "diag": {
+					if (!glasses) break;
+					const line = JSON.stringify(msg.state ?? {});
+					log(`glasses diag: ${line.length > 1500 ? `${line.slice(0, 1500)}…` : line}`);
+					break;
+				}
 				case "voiceTranscript": {
 					const role = msg.role === "user" ? "user" : "assistant";
 					const text = String(msg.text ?? "").trim();
@@ -1693,7 +1700,7 @@ export function createServer(cfg: Config, token: string): SuperServer {
 }
 
 /** What the glasses token may say on super's chat socket (see onMetaConnection). */
-const GLASSES_MESSAGES = new Set(["prompt", "abort", "voiceTranscript", "ping"]);
+const GLASSES_MESSAGES = new Set(["prompt", "abort", "voiceTranscript", "ping", "diag"]);
 
 type SocketAuth = { kind: "session"; id: string } | { kind: "token" } | { kind: "glasses"; token: string };
 

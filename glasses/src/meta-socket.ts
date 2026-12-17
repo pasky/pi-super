@@ -18,6 +18,8 @@ export interface GlassesMeta extends MetaApi {
 	onItem?: (item: ChatItem) => void;
 	onConnection?: (up: boolean, detail?: string) => void;
 	readonly connected: boolean;
+	/** the plugin's diagnostics into the server journal: nobody reads a phone while driving */
+	diag(state: Record<string, unknown>): void;
 	close(): void;
 }
 
@@ -54,6 +56,9 @@ export function createMetaSocket(server: string, token: string): GlassesMeta {
 		},
 		logVoice(role, text) {
 			if (ws?.readyState === WebSocket.OPEN && text.trim()) ws.send(JSON.stringify({ t: "voiceTranscript", role, text }));
+		},
+		diag(state) {
+			if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: "diag", state }));
 		},
 		refresh() {},
 		setTarget() {},
