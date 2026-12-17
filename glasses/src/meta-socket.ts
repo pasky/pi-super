@@ -16,6 +16,8 @@ export interface GlassesMeta extends MetaApi {
 	/** the whole conversation again, after every (re)connect */
 	onInit?: (transcript: ChatItem[], state: MetaState) => void;
 	onItem?: (item: ChatItem) => void;
+	/** a voice call made elsewhere (the phone app): what it heard and said */
+	onVoice?: (role: "user" | "assistant", text: string) => void;
 	onConnection?: (up: boolean, detail?: string) => void;
 	readonly connected: boolean;
 	/** the plugin's diagnostics into the server journal: nobody reads a phone while driving */
@@ -113,6 +115,9 @@ export function createMetaSocket(server: string, token: string): GlassesMeta {
 					break;
 				case "speak":
 					api.onSpeak?.(msg as unknown as { message: string; kind: string });
+					break;
+				case "voice":
+					api.onVoice?.(msg.role === "user" ? "user" : "assistant", String(msg.text ?? ""));
 					break;
 			}
 		};

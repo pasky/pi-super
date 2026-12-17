@@ -1636,6 +1636,10 @@ export function createServer(cfg: Config, token: string): SuperServer {
 					log(`voice: ${role === "user" ? "heard" : "said"}: ${preview(text, 200)}`);
 					// simple mode shows the call as it happened (docs/simple.md)
 					if (simple && text) meta.voice(role, text);
+					// A call made from the phone app (a real call: the car's hands-free, docs/android.md)
+					// shows on the glasses too, as if the glasses had made it.
+					if (text && !glasses)
+						for (const g of glassesClients) if (g.readyState === WebSocket.OPEN) g.send(JSON.stringify({ t: "voice", role, text }));
 					break;
 				}
 				// the simple app has no terminal socket, whose pong is how a page notices a

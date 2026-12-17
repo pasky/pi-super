@@ -248,12 +248,21 @@ function setup(): void {
 		callState = s;
 		callDetail = detail ?? "";
 		if (s === "idle" || s === "error") closeMic();
-		if (s === "live") setTimeout(checkReplyAudio, 1500);
+		if (s === "live") setTimeout(checkReplyAudio, 300);
 		$("call").textContent = s === "idle" || s === "error" ? "Call super" : "Hang up";
 		render();
 	};
+	// A call made from the phone app (in the car a real call through the hands-free, which the
+	// plugin's own call cannot be) shows here like our own, unless we are in a call ourselves.
+	m.onVoice = (role, text) => {
+		if (!calling()) showVoice(role, text);
+	};
 	v.onTranscript = (role, text) => {
 		m.logVoice(role, text);
+		showVoice(role, text);
+	};
+
+	function showVoice(role: "user" | "assistant", text: string): void {
 		// what it heard is worth seeing (was I understood?), and what the voice said too: the
 		// reply audio may be inaudible (car, wind) or not playing at all. A written reply from
 		// super to the same turn replaces it ("spoken"), the screen is ten lines.
@@ -261,10 +270,9 @@ function setup(): void {
 			// you said something: the screen follows the conversation again
 			hud.live();
 			hud.upsert({ key: `v${++captionId}`, tag: "you: ", text, role: "caption" });
-		}
-		else hud.upsert({ key: `v${++captionId}`, tag: "super: ", text, role: "spoken" });
+		} else hud.upsert({ key: `v${++captionId}`, tag: "super: ", text, role: "spoken" });
 		render();
-	};
+	}
 	v.onNotice = (text) => {
 		hud.upsert({ key: `n${++captionId}`, tag: "! ", text });
 		render();
@@ -284,6 +292,10 @@ function hush(): void {
 	if (voice?.state !== "live") return;
 	voice.hush();
 	hushedAt = Date.now();
+	// voice.ts unmutes its element 300 ms after a hush; here the reply plays through Web Audio
+	setTimeout(() => {
+		if (replyStream && voice?.remoteAudio) voice.remoteAudio.muted = true;
+	}, 350);
 	render();
 	setTimeout(render, HUSH_SHOWN_MS + 50);
 }
@@ -293,24 +305,36 @@ function hush(): void {
  * showed Web Audio playing that way in the Even WebView; if this element is refused anyway,
  * route the reply through Web Audio instead (the muted element keeps the stream flowing).
  */
+/**
+ * The reply always plays through Web Audio, never through the <audio> element voice.ts made.
+ * In Android WebView a WebRTC <audio> element plays as a voice-communication stream, which
+ * without a real call goes to the phone's earpiece: near-silent at home, and in a car (no SCO
+ * call up) inaudible. Web Audio plays as media, so it reaches the car over A2DP or the phone's
+ * loudspeaker, like the lock test's beeps did. The element stays, muted: Chromium only
+ * delivers a remote WebRTC track to Web Audio while it is attached to a playing element.
+ */
+let replyCtx: AudioContext | undefined;
+let replySource: MediaStreamAudioSourceNode | undefined;
+let replyStream: MediaStream | undefined;
 function checkReplyAudio(): void {
 	const el = voice?.remoteAudio;
-	if (!el || !el.paused || !(el.srcObject instanceof MediaStream)) {
-		diag.reply = el ? "playing" : "no element";
+	if (!el || !(el.srcObject instanceof MediaStream)) {
+		diag.reply = el ? "no stream yet" : "no element";
+		if (calling()) setTimeout(checkReplyAudio, 1000);
 		return;
 	}
 	const stream = el.srcObject;
-	el.play().then(
-		() => (diag.reply = "playing (second try)"),
-		() => {
-			diag.reply = "element refused: via Web Audio";
-			el.muted = true;
-			void el.play().catch(() => {});
-			const ctx = mic.context ?? new AudioContext();
-			void ctx.resume().catch(() => {});
-			ctx.createMediaStreamSource(stream).connect(ctx.destination);
-		},
-	);
+	el.muted = true;
+	if (el.paused) void el.play().catch(() => {});
+	if (stream !== replyStream) {
+		replySource?.disconnect();
+		replyCtx ??= new AudioContext();
+		replySource = replyCtx.createMediaStreamSource(stream);
+		replySource.connect(replyCtx.destination);
+		replyStream = stream;
+	}
+	void replyCtx?.resume().catch(() => {});
+	diag.reply = `web audio ${replyCtx?.state ?? "?"}`;
 }
 
 // ------------------------------------------------------------------ glasses events
@@ -379,6 +403,8 @@ setInterval(() => {
 	diag.net = `${netUp ? "up" : "down"} (${netDetail})`;
 	diag.call = `${callState}${callDetail ? ` ${callDetail}` : ""}`;
 	diag.bridge = bridge ? "Even app" : "none (browser: phone mic)";
+	// the element must stay muted while Web Audio plays the reply (checkReplyAudio)
+	if (replyStream && voice?.remoteAudio && !voice.remoteAudio.muted && voice.remoteAudio.srcObject === replyStream) voice.remoteAudio.muted = true;
 	diagEl.textContent = Object.entries(diag)
 		.map(([k, v]) => `${k}: ${v}`)
 		.join("\n");
