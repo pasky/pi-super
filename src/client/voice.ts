@@ -63,6 +63,12 @@ export interface VoiceApi {
 	pushUpdate(text: string, kind: string): "sent" | "queued" | "dropped";
 	onState?: (state: VoiceState, detail?: string) => void;
 	onTranscript?: (role: "user" | "assistant", text: string) => void;
+	/**
+	 * Words as they are spoken, before onTranscript has the whole turn: the user's turn so far
+	 * (turn.done comes ~4 s after the speech), and the voice's reply so far. Each call carries
+	 * the whole text so far, not a delta; onTranscript then closes it.
+	 */
+	onPartial?: (role: "user" | "assistant", text: string) => void;
 	/** something worth telling the user that is not a state change (a non-fatal error) */
 	onNotice?: (text: string) => void;
 	/** the microphone was muted or unmuted from outside the page (a car kit, a watch) */
@@ -249,6 +255,8 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 	let muted = false;
 	let state: VoiceState = "idle";
 	let assistantLine = "";
+	/** the user's turn so far, from gpt-live's fragments (onPartial) */
+	let userLine = "";
 	let assistantFlush: ReturnType<typeof setTimeout> | undefined;
 	let recognition: SpeechRecognitionLike | undefined;
 	let speaking = false;
@@ -693,6 +701,7 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 		}
 		// a redial is a new realtime session, so the old delegation handle is void
 		delegationId = undefined;
+		userLine = "";
 		pendingTurns.clear();
 	}
 
@@ -805,10 +814,14 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 			// Both sides arrive as small fragments in `item.text`; the user's turn is
 			// summed up for us in turn.done, the assistant's is not, so we debounce it.
 			case "input_transcript.added":
-				break; // superseded by turn.done
+				// turn.done has the whole turn, but ~4 s late: the fragments are for showing it live
+				userLine += (ev.item as { text?: string } | undefined)?.text ?? "";
+				if (userLine.trim()) api.onPartial?.("user", userLine.trim());
+				break;
 			case "turn.done": {
 				const turn = ev.turn as { role?: string; transcript?: string } | undefined;
 				const text = turn?.transcript?.trim();
+				if (turn?.role === "user") userLine = "";
 				if (!text || turn?.role !== "user") break;
 				api.onTranscript?.("user", text);
 				if (api.config?.delegation === "codex") {
@@ -823,6 +836,7 @@ export function createVoice(meta: MetaApi, options: VoiceOptions = {}): VoiceApi
 			case "output_transcript.added": {
 				const item = ev.item as { text?: string } | undefined;
 				assistantLine += item?.text ?? "";
+				if (assistantLine.trim()) api.onPartial?.("assistant", assistantLine.trim());
 				if (assistantFlush) clearTimeout(assistantFlush);
 				assistantFlush = setTimeout(() => {
 					assistantFlush = undefined;

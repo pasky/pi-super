@@ -149,6 +149,9 @@ let agent: MetaState | undefined;
 /** the tool super is running right now, for the status line */
 let tool = "";
 let captionId = 0;
+/** the entries a turn still being spoken is shown in (showVoice) */
+let userKey: string | undefined;
+let voiceKey: string | undefined;
 let hushedAt = 0;
 const HUSH_SHOWN_MS = 2000;
 const mic = new GlassesMic();
@@ -264,16 +267,24 @@ function setup(): void {
 		m.logVoice(role, text);
 		showVoice(role, text);
 	};
+	// the words as they are spoken, rather than all at once a few seconds after the turn
+	v.onPartial = (role, text) => showVoice(role, text, true);
 
-	function showVoice(role: "user" | "assistant", text: string): void {
+	function showVoice(role: "user" | "assistant", text: string, partial = false): void {
+		// a partial and the final text of the same turn are one entry, updated in place
+		const key = role === "user" ? (userKey ??= `v${++captionId}`) : (voiceKey ??= `v${++captionId}`);
+		if (!partial) {
+			if (role === "user") userKey = undefined;
+			else voiceKey = undefined;
+		}
 		// what it heard is worth seeing (was I understood?), and what the voice said too: the
 		// reply audio may be inaudible (car, wind) or not playing at all. A written reply from
 		// super to the same turn replaces it ("spoken"), the screen is ten lines.
 		if (role === "user") {
 			// you said something: the screen follows the conversation again
 			hud.live();
-			hud.upsert({ key: `v${++captionId}`, tag: "you: ", text, role: "caption" });
-		} else hud.upsert({ key: `v${++captionId}`, tag: "super: ", text, role: "spoken" });
+			hud.upsert({ key, tag: "you: ", text, role: "caption" });
+		} else hud.upsert({ key, tag: "super: ", text, role: "spoken" });
 		render();
 	}
 	v.onNotice = (text) => {
